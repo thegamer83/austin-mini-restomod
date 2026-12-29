@@ -136,6 +136,8 @@ Tous les fichiers sont dans le dossier [`3d file`](3d%20file).
 | :--- | :--- |
 | `Front_Case_LAFVIN_4in.stl` | Face avant du boîtier écran (24 LEDs) |
 | `Back_Case_LAFVIN_4in.stl` | Face arrière du boîtier écran, encoche du câble en bas |
+| `Boitier_ESP32_Corps.stl` | Corps du boîtier ESP32 (170,8 x 116,8 x 28,4 mm) |
+| `Boitier_ESP32_Couvercle.stl` | Couvercle du boîtier ESP32, 4 vis |
 | `Support_colonne_ecran_Mini.stl` | Support de l'écran sur la colonne de direction |
 | `Support_colonne_ecran_Mini.step` | Même support, modifiable dans un logiciel de CAO |
 
