@@ -11,6 +11,26 @@ Tableau de bord numérique moderne de type "Fast Road / GT" développé pour une
 | ![Dashboard en action](image/20261118_181519.jpg) | ![Interface Web](/image/Screenshot_20261010_135628_Chrome.jpg) |
 | *Affichage TFT vintage / course* | *Configuration web (Seuils RPM & Rôles LEDs)* |
 
+### 🎬 Les écrans en mouvement
+
+| Démarrage | Page 1 : classique |
+| :---: | :---: |
+| ![Animation de démarrage](image/apercu/demarrage.gif) | ![Page 1, cadrans classiques](image/apercu/page1_classique.gif) |
+| **Page 2 : course** | **Page 3 : performance** |
+| ![Page 2, course](image/apercu/page2_course.gif) | ![Page 3, performance](image/apercu/page3_performance.gif) |
+
+**Alertes :** défaut de charge, puis pression d'huile.
+
+![Alertes de charge et de pression d'huile](image/apercu/alertes.gif)
+
+### 📱 L'interface web en mouvement
+
+| En direct (`/live`) | Couleurs (`/couleurs`) | Réglages |
+| :---: | :---: | :---: |
+| ![Compteur en direct sur le téléphone](image/apercu/web_direct.gif) | ![Choix des couleurs du cadran](image/apercu/web_couleurs.gif) | ![Page de réglages](image/apercu/web_reglages.gif) |
+
+*Aperçus générés en exécutant le programme dans un simulateur : la police et le rendu réel de l'écran peuvent légèrement différer.*
+
 ---
 
 ## ✨ Fonctionnalités Principales
