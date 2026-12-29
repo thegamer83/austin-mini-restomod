@@ -57,6 +57,10 @@ function carte(x0,y0,x1,y1,z,col,draw){box(x0,y0,x1,y1,z,1.6,M(col));const k=14,
  const d=(x,y,r,f)=>{g.fillStyle=f;g.beginPath();g.arc(x-x0,y1-y,r,0,7);g.fill();g.fillStyle='#fff'};draw(t,d);
  const tx=new THREE.CanvasTexture(c);tx.anisotropy=8;const p=new THREE.Mesh(new THREE.PlaneGeometry(x1-x0,y1-y0),new THREE.MeshBasicMaterial({map:tx}));p.position.set((x0+x1)/2,(y0+y1)/2,z+1.65);root.add(p)}
 
+// Texte posé à la hauteur des vis : pas de décalage visuel entre le nom et la borne
+function texte(s,x,y,z,h,al='center',f='#fff',bg){const k=22,c=document.createElement('canvas'),g=c.getContext('2d'),F='600 '+h*k+'px Barlow,Arial';g.font=F;const w=g.measureText(s).width/k+.8,H=h*1.3;c.width=w*k;c.height=H*k;g.font=F;if(bg){g.fillStyle=bg;g.fillRect(0,0,c.width,c.height)}g.fillStyle=f;g.textBaseline='middle';g.fillText(s,.4*k,c.height/2+h);
+ const t=new THREE.CanvasTexture(c);t.anisotropy=8;const m=new THREE.Mesh(new THREE.PlaneGeometry(w,H),new THREE.MeshBasicMaterial({map:t,transparent:true}));m.position.set(al==='left'?x+w/2:al==='right'?x-w/2:x,y,z);root.add(m)}
+
 // Boîtier (cotes du modèle imprimé, hauteur estimée)
 const pet=M(0x2a2b2d,{roughness:.8});
 box(0,0,L,W,0,Z0,pet);box(0,0,L,2.4,Z0,H-Z0,pet);box(0,W-2.4,L,W,Z0,H-Z0,pet);box(0,2.4,2.4,W-2.4,Z0,H-Z0,pet);box(L-2.4,2.4,L,W-2.4,Z0,H-Z0,pet);
@@ -70,11 +74,12 @@ cyl(82.3,-5,14.4,3.1,12,'y',or);cyl(82.3,4,14.4,4,2.4,'y',or);
 // Modules
 const vert=M(0x2f9d57),vis=M(0xd7dadd,{metalness:.5,roughness:.4});
 const JY=[92.7,76,59,42.3,25.5,8.5],JN=['Phares','Pleins phares','Cligno droit','Huile','Compte-tours','Cligno gauche'];
-JY.forEach((y,i)=>{carte(14.5,y,54.5,y+15,Z0,0x17643a,t=>{t(JN[i],34.5,y+8.9,2.9);t('VCC',47,y+12,1.7,'right');t('OUT',47,y+7.5,1.7,'right');t('GND',47,y+3,1.7,'right');t('IN+',22.5,y+10.5,1.7,'left');t('IN-',22.5,y+4.5,1.7,'left')});
+JY.forEach((y,i)=>{carte(14.5,y,54.5,y+15,Z0,0x17643a,t=>{t(JN[i],33.2,y+8.9,2.3);});['GND','OUT','VCC'].forEach((n,k)=>texte(n,47.6,y+3+k*4.5,13,2,'right'));texte('IN+',21.9,y+10.5,13,2,'left');texte('IN-',21.9,y+4.5,13,2,'left');
  box(15,y+1,21.5,y+14,Z0+1.6,9,vert);box(48,y+.4,54,y+14.6,Z0+1.6,9,vert);[4.5,10.5].forEach(d=>cyl(18.2,y+d,13.1,1.7,.4,'z',vis));[3,7.5,12].forEach(d=>cyl(51,y+d,13.1,1.6,.4,'z',vis));box(32,y+2,38,y+6.4,Z0+1.6,3.5,M(0x111214))});
 const G=['EN','VP','VN','D34','D35','D32','D33','D25','D26','D27','D14','D12','D13','GND','VIN'],R=['D23','D22','TXD','RXD','D21','D19','D18','D5','TX2','RX2','D4','D2','D15','GND','3V3'];
 const ty=i=>104-3.62*i;
-carte(68.5,48.5,138.5,108.5,Z0,0x101113,t=>{G.forEach((n,i)=>t(n,78.2,ty(i),2.5,'left'));R.forEach((n,i)=>t(n,128.8,ty(i),2.5,'right'))});
+carte(68.5,48.5,138.5,108.5,Z0,0x101113,()=>{});
+G.forEach((n,i)=>texte(n,77,ty(i),14,2.7,'left'));R.forEach((n,i)=>texte(n,130,ty(i),14,2.7,'right'));
 box(69.7,51,76.7,106.3,Z0+1.6,10,vert);box(130.3,51,137.3,106.3,Z0+1.6,10,vert);for(let i=0;i<15;i++){cyl(73.2,ty(i),14.1,1.45,.4,'z',vis);cyl(133.8,ty(i),14.1,1.45,.4,'z',vis)}
 carte(89.5,52,117.5,104,10,0x18191b,t=>{t('ESP32',103.5,68,5)});box(94.5,79,112.5,103,11.6,3,M(0xb9bdc1,{metalness:.5}));box(99.5,50.5,107.5,56,11.6,2.8,M(0xb9bdc1,{metalness:.5}));
 carte(64.5,8.5,100.5,35,Z0,0x2546a8,(t,d)=>{['VCC','RX','TX','GND'].forEach((n,i)=>{d(66.3,17.3+i*2.6,.8,'#e8c566');t(n,68,17.3+i*2.6,1.7,'left')});t('GPS',90,12,3.2)});box(76,14,92,28,Z0+1.6,2.6,M(0xc6c9cc,{metalness:.4}));
@@ -85,7 +90,7 @@ carte(141.5,50,167,106,Z0,0xb79a5e,(t,d)=>{for(let x=143.5;x<166.5;x+=2.54)for(l
 const res=(x,y,z,r)=>{const b=cyl(x,y,z,1.1,6,'y',M(0xe0c088));if(r)b.rotation.z=Math.PI/2;return b};
 [70,66].forEach(y=>res(158,y,5.6,1));
 // Bornes de répartition empilées
-const wag=(z,c,s)=>{box(103,29,133,47,z,8.2,M(0xdedfdc));box(103,29,133,33.5,z+.1,8.3,M(c))};wag(Z0,0xd62828);wag(Z0+8.4,0x15161a);
+const wag=(z,c,s)=>{box(103,29,133,47,z,8.2,M(0xdedfdc));box(103,29,133,33.5,z+.1,8.3,M(c))};wag(Z0,0xd62828);wag(Z0+8.4,0x15161a);texte('2 bornes Wago',118,42.5,Z0+16.8,2.9,'center','#17191b');texte('dessus : GND',118,38.6,Z0+16.8,2.5,'center','#17191b');texte('dessous : 3,3 V',118,35.4,Z0+16.8,2.5,'center','#c01818');
 
 // Fils
 const w=[],GX={1:[-90,98],2:[0,116],3:[90,98],4:[-131,5],5:[-42,22],6:[41,-10],7:[131,5],8:[-90,-88],9:[0,-122],10:[90,-88]};
@@ -108,8 +113,8 @@ fil('gx',og,'D13','GX16 broche 9','Données des LED : 330 Ω en série sur ce fi
 const S=[['D35',ro2,'10 kΩ entre OUT et VCC, sur le bornier'],['D32',cy,''],['D33',ja,''],['D26',ma,'IN+ au +12 V, IN- au manocontact'],['D14',ve,'10 à 22 kΩ + zener 15 V côté bobine'],['TX2',og,'']];
 S.forEach((e,i)=>{const d=e[0]==='TX2',n=e[0];fil('jzk',e[1],'JZK '+JN[i]+', OUT',n,e[2]||'Signal vers l\'ESP32',jo(i,7.5),d?[[58,JY[i]+7.5],[58,37.5],[140.8,37.5],[140.8,ty(8)]]:[[57+i*1.7,JY[i]+7.5],[57+i*1.7,ty(G.indexOf(n))]],d?r('TX2'):g(n),17+i*1.2)});
 for(let i=0;i<5;i++){fil('jzk',ro,'VCC JZK '+JN[i],'VCC JZK '+JN[i+1],'Pontage du 3,3 V',jo(i,12),[[55.3,JY[i]+12],[55.3,JY[i+1]+12]],jo(i+1,12),14.5);fil('jzk',no,'GND JZK '+JN[i],'GND JZK '+JN[i+1],'Pontage de la masse',jo(i,3),[[56.2,JY[i]+3],[56.2,JY[i+1]+3]],jo(i+1,3),15.5)}
-fil('jzk',ro,'VCC JZK Cligno gauche','Borne 3,3 V','3,3 V uniquement, jamais 5 V',jo(5,12),[[59.5,20.5],[59.5,48],[112,48]],v3(1),18);
-fil('jzk',no,'GND JZK Cligno gauche','Borne GND','Masse des 6 modules',jo(5,3),[[61,11.5],[61,49],[112,49]],vg(1),19);
+fil('jzk',ro,'VCC JZK Cligno gauche','Wago 3,3 V','3,3 V uniquement, jamais 5 V',jo(5,12),[[59.5,20.5],[59.5,48],[112,48]],v3(1),18);
+fil('jzk',no,'GND JZK Cligno gauche','Wago GND','Masse des 6 modules',jo(5,3),[[61,11.5],[61,49],[112,49]],vg(1),19);
 // Entrées 12 V
 [['Feux de croisement',ro2],['Feux de route',cy],['Clignotant droit',ja],['+12 V après contact',ro],['Bobine (négatif), via 10-22 kΩ',ve],['Clignotant gauche',og]].forEach((e,i)=>{fil('in',e[1],e[0],'JZK '+JN[i]+', IN+',i===4?'Jamais en direct sur la bobine':i===3?'Le voyant serait inversé avec IN- à la masse':'Fil 12 V du faisceau',pg(-6+i*2.4,5),[[3,58.5],[8+i*.7,58.5],[8+i*.7,JY[i]+10.5]],ji(i,10.5),17+i);
  fil('in',i===3?ma:no,i===3?'Manocontact d\'huile':'Masse voiture','JZK '+JN[i]+', IN-',i===3?'Le contact ferme à la masse sans pression':'Même masse que l\'ESP32',pg(-6+i*2.4,-7),[[3,56.5],[12,56.5],[12,JY[i]+4.5]],ji(i,4.5),14+i*.4)});
@@ -120,23 +125,23 @@ fil('son',ve,'Plaque, sortie eau','D34','GPIO 34',pl('D34'),[[139.4,92],[139.4,1
 fil('son',ro,'+12 V après contact','Plaque, +12 V','Fusible 1 A sur ce fil',pg(6,3),[[4,58.5],[4,112.5],[140.8,112.5],[140.8,84]],pl('+12 V'),28);
 fil('son',bl,'Sonde d\'essence','Plaque, essence','Fil d\'origine du compteur débranché',pg(6,0),[[5.2,58.5],[5.2,111],[140.2,111],[140.2,79]],pl('Essence'),29);
 fil('son',ve,'Sonde d\'eau','Plaque, eau','Fil d\'origine du compteur débranché',pg(6,-3),[[6.4,58.5],[6.4,109.6],[139.6,109.6],[139.6,74]],pl('Eau'),30);
-fil('son',ro,'Plaque, 3V3','Borne 3,3 V','Alimente les deux ponts des sondes',pl('3V3'),[[139.8,62],[139.8,47.5],[130,47.5]],v3(4),16);
-fil('son',no,'Plaque, GND','Borne GND','',pl('GND'),[[140.8,57],[140.8,46],[130,46]],vg(4),18);
+fil('son',ro,'Plaque, 3V3','Wago 3,3 V','Alimente les deux ponts des sondes',pl('3V3'),[[139.8,62],[139.8,47.5],[130,47.5]],v3(4),16);
+fil('son',no,'Plaque, GND','Wago GND','',pl('GND'),[[140.8,57],[140.8,46],[130,46]],vg(4),18);
 // GPS et MPU
-fil('i2c',ro,'3V3','Borne 3,3 V','Départ du 3,3 V vers tous les modules',r('3V3'),[[138.8,ty(14)],[138.8,47.8],[124,47.8]],v3(3),15);
-fil('i2c',no,'GND (à côté de 3V3)','Borne GND','Départ de la masse des modules',r('GND'),[[139.6,ty(13)],[139.6,48.5],[124,48.5]],vg(3),17);
-fil('i2c',ro,'GPS VCC','Borne 3,3 V','',gps(0),[[62.6,17.3],[62.6,37],[100,37],[100,47.5]],v3(0),12);
-fil('i2c',no,'GPS GND','Borne GND','',gps(3),[[63.6,25.1],[63.6,36],[101,36],[101,48]],vg(0),13);
+fil('i2c',ro,'3V3','Wago 3,3 V','Départ du 3,3 V vers tous les modules',r('3V3'),[[138.8,ty(14)],[138.8,47.8],[124,47.8]],v3(3),15);
+fil('i2c',no,'GND (à côté de 3V3)','Wago GND','Départ de la masse des modules',r('GND'),[[139.6,ty(13)],[139.6,48.5],[124,48.5]],vg(3),17);
+fil('i2c',ro,'GPS VCC','Wago 3,3 V','',gps(0),[[62.6,17.3],[62.6,37],[100,37],[100,47.5]],v3(0),12);
+fil('i2c',no,'GPS GND','Wago GND','',gps(3),[[63.6,25.1],[63.6,36],[101,36],[101,48]],vg(0),13);
 fil('i2c',cy,'GPS TX','RX2','Le RX du GPS reste libre',gps(2),[[63,22.5],[63,38.5],[138.2,38.5],[138.2,ty(9)]],r('RX2'),21);
-fil('i2c',ro,'MPU VCC','Borne 3,3 V','',mpu(7),[[125.9,28],[118,28]],v3(2),13);
-fil('i2c',no,'MPU GND','Borne GND','',mpu(6),[[123.3,28],[118,28]],vg(2),21);
+fil('i2c',ro,'MPU VCC','Wago 3,3 V','',mpu(7),[[125.9,28],[118,28]],v3(2),13);
+fil('i2c',no,'MPU GND','Wago GND','',mpu(6),[[123.3,28],[118,28]],vg(2),21);
 fil('i2c',bl,'MPU SDA','D21','',mpu(4),[[118.3,36],[137.6,36],[137.6,ty(4)]],r('D21'),23);
 fil('i2c',ja,'MPU SCL','D22','',mpu(5),[[120.8,35],[137,35],[137,ty(1)]],r('D22'),24);
 // Boutons
 fil('btn',vi,'D12','Bouton Page','Autre fil du bouton à la masse, aucune résistance',g('D12'),[[63,ty(11)],[63,61],[-2,61]],pg(3,2),24);
 fil('btn',gr,'D25','Bouton Wi-Fi','Autre fil du bouton à la masse',g('D25'),[[64.4,ty(7)],[64.4,62.5],[-2,62.5]],pg(4.5,-1),25);
 
-const N={tout:['Tout','Les fils bougent un peu par rapport à la réalité : seuls le départ et l\'arrivée comptent.'],'5v':['5 V','<b>À faire au convertisseur, hors du boîtier :</b> deux fils +5 V et trois fils GND partent de lui. Les LED ne passent jamais par le VIN de l\'ESP32.'],gx:['Écran','Repère les numéros gravés du GX16. Les broches 1, 2 et 10 sont dans « 5 V ».'],jzk:['Sorties JZK','Les 6 modules sont identiques : si tu changes leur ordre, garde seulement la bonne borne d\'arrivée.'],in:['Entrées 12 V','Ces fils viennent de la voiture par le presse-étoupe. L\'huile est branchée à l\'inverse des autres.'],son:['Sondes','La plaque doit faire 26 mm de large au maximum pour tenir ici (10 trous sur 22).'],i2c:['GPS et MPU','Les bornes de répartition partagent l\'unique 3V3 de l\'ESP32. Une rouge pour le 3,3 V, une noire pour la masse.'],btn:['Boutons','Ils sortent par le presse-étoupe avec un fil de masse commun.']};
+const N={tout:['Tout','Les fils bougent un peu par rapport à la réalité : seuls le départ et l\'arrivée comptent.'],'5v':['5 V','<b>À faire au convertisseur, hors du boîtier :</b> deux fils +5 V et trois fils GND partent de lui. Les LED ne passent jamais par le VIN de l\'ESP32.'],gx:['Écran','Repère les numéros gravés du GX16. Les broches 1, 2 et 10 sont dans « 5 V ».'],jzk:['Sorties JZK','Les 6 modules sont identiques : si tu changes leur ordre, garde seulement la bonne borne d\'arrivée.'],in:['Entrées 12 V','Ces fils viennent de la voiture par le presse-étoupe. L\'huile est branchée à l\'inverse des autres.'],son:['Sondes','La plaque doit faire 26 mm de large au maximum pour tenir ici (10 trous sur 22).'],i2c:['GPS et MPU','Le bloc blanc, ce sont deux bornes Wago à 5 entrées : une pour le 3,3 V, une pour la masse. Elles partagent l\'unique 3V3 de l\'ESP32.'],btn:['Boutons','Ils sortent par le presse-étoupe avec un fil de masse commun.']};
 // Étiquettes
 function eti(s,p){const c=document.createElement('canvas'),x=c.getContext('2d');x.font='600 40px Barlow,Arial';const l=x.measureText(s).width+28;c.width=l;c.height=58;x.font='600 40px Barlow,Arial';x.fillStyle='#17191b';x.fillRect(0,0,l,58);x.fillStyle='#fff';x.textBaseline='middle';x.fillText(s,14,31);
  const m=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));m.scale.set(l*.105,6.1,1);m.position.set(...p);m.renderOrder=9;m.visible=false;root.add(m);return m}
@@ -150,7 +155,7 @@ w.forEach((f,i)=>{f.id=f.grp+'|'+f.a+'|'+f.b;const V=(a)=>new THREE.Vector3(...a
 root.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([[82.3,5,14.4],[84,12,15],[97,20,12],[97,31,5]].map(p=>new THREE.Vector3(...p))),40,.7,8),M(0x111214)));
 res(128,44.5,20,1);res(55.6,102.5,14);
 
-let G0='5v',sel=null,fait={};try{fait=JSON.parse(localStorage.getItem('cablage-esp32')||'{}')}catch(e){}
+let G0='5v',sel=null,fait={};try{fait=JSON.parse(localStorage.getItem('cablage-esp32')||'{}');Object.keys(fait).forEach(k=>{fait[k.replace('Borne 3,3 V','Wago 3,3 V').replace('Borne GND','Wago GND')]=fait[k]})}catch(e){}
 function maj(){w.forEach(f=>{const g=G0==='tout'||f.grp===G0,on=sel?f===sel:g;f.m.material.opacity=on?1:.06;f.m.material.depthWrite=on;f.m.renderOrder=on?0:2;f.e.forEach(e=>e.visible=!!sel&&on)});
  document.querySelectorAll('#fils button').forEach(b=>b.setAttribute('aria-pressed',!!sel&&b.dataset.id===sel.id))}
 function liste(){const u=$('#fils');u.textContent='';const F=w.filter(f=>G0==='tout'||f.grp===G0),nf=F.filter(f=>fait[f.id]).length;
