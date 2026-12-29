@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Câblage boîtier ESP32</title>
+<meta name="claude:search" content="Vue 3D du boîtier ESP32 d'un dashboard Austin Mini avec tous les fils : borniers, optocoupleurs JZK, GPS, MPU6050, plaque de résistances et connecteur GX16. On choisit un circuit ou un fil pour le voir seul, et on coche les fils déjà faits. Schéma de câblage interactif.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600&display=swap">
+<style>
+/* Établi clair : boîtier 3D à gauche, liste des fils à droite ; l'un sous l'autre sur mobile */
+:root{color-scheme:light;--bg:#d5d9d6;--panel:#fff;--ink:#17191b;--mute:#565c60;--line:#d3d7d8;--acc:#14593a}
+*{box-sizing:border-box;min-width:0}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 "Barlow",system-ui,sans-serif}
+#app{display:grid;grid-template-columns:minmax(0,1fr) 410px;height:100%}
+#stage{position:relative;overflow:hidden}#c{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:pan-y}
+#tete{position:absolute;left:16px;top:12px;pointer-events:none}
+h1{font:600 28px/1.05 "Barlow Condensed","Arial Narrow",sans-serif;margin:0}#tete p{margin:3px 0 0;color:var(--mute);font-size:15px;max-width:44ch}
+#vues{position:absolute;left:16px;bottom:14px;display:flex;gap:6px;flex-wrap:wrap}
+button{font:inherit;font-size:15px;min-height:44px;padding:6px 13px;border:1px solid #b9bfc0;border-radius:6px;background:var(--panel);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid #2f7fd1;outline-offset:2px}
+aside{background:var(--panel);overflow:auto;padding:14px 16px 24px;border-left:1px solid var(--line)}
+#grp{display:flex;flex-wrap:wrap;gap:6px}#note{margin:12px 0 6px;color:var(--mute);font-size:15px}#note b{color:var(--ink)}
+#fils{list-style:none;margin:0;padding:0}#fils li{display:flex;align-items:center;border-top:1px solid var(--line)}
+#fils input{width:22px;height:22px;margin:0 10px 0 2px;flex:none;accent-color:var(--acc)}
+#fils button{flex:1;display:flex;gap:10px;align-items:center;text-align:left;border:0;border-radius:4px;background:none;color:var(--ink);padding:8px 4px}
+#fils button[aria-pressed=true]{background:#e2efe7}
+#fils i{flex:none;width:12px;height:30px;border-radius:3px;border:1px solid #777}#fils small{display:block;color:var(--mute);font-size:14px}
+#fils .ok button{opacity:.5}
+@media(max-width:900px){html,body{height:auto}#app{display:block}#stage{height:56vh;min-height:360px;position:sticky;top:0;z-index:2;background:var(--bg)}aside{border-left:0;overflow:visible}#tete p{display:none}}
+</style>
+</head>
+<body>
+<div id="app">
+ <div id="stage"><canvas id="c"></canvas><div id="tete"><h1>Câblage du boîtier ESP32</h1><p>Glisse pour tourner. Touche un fil dans la liste pour l'isoler.</p></div>
+  <div id="vues"><button data-v="top">Dessus</button><button data-v="obl">Oblique</button><button data-v="gx">Côté GX16</button></div></div>
+ <aside><div id="grp"></div><p id="note"></p><ul id="fils"></ul></aside>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s),L=170.5,W=117,H=32,Z0=2.4;
+const renderer=new THREE.WebGLRenderer({canvas:$('#c'),antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();scene.background=new THREE.Color(0xd5d9d6);
+const cam=new THREE.PerspectiveCamera(30,1,5,2000);cam.up.set(0,0,1);
+const ctl=new THREE.OrbitControls(cam,$('#c'));ctl.enableDamping=true;ctl.minDistance=70;ctl.maxDistance=800;
+scene.add(new THREE.AmbientLight(0xffffff,.75));const sun=new THREE.DirectionalLight(0xffffff,.75);sun.position.set(-80,-60,250);scene.add(sun);
+const root=new THREE.Group();root.position.set(-L/2,-W/2,0);scene.add(root);
+const M=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.6,...o});
+const box=(x0,y0,x1,y1,z,h,m)=>{const b=new THREE.Mesh(new THREE.BoxGeometry(x1-x0,y1-y0,h),m);b.position.set((x0+x1)/2,(y0+y1)/2,z+h/2);root.add(b);return b};
+const cyl=(x,y,z,r,l,ax,m)=>{const b=new THREE.Mesh(new THREE.CylinderGeometry(r,r,l,32),m);if(ax==='x')b.rotation.z=Math.PI/2;if(ax==='z')b.rotation.x=Math.PI/2;b.position.set(x,y,z);root.add(b);return b};
+// Face supérieure d'une carte avec sérigraphie
+function carte(x0,y0,x1,y1,z,col,draw){box(x0,y0,x1,y1,z,1.6,M(col));const k=14,c=document.createElement('canvas');c.width=(x1-x0)*k;c.height=(y1-y0)*k;const g=c.getContext('2d');
+ g.fillStyle='#'+new THREE.Color(col).getHexString();g.fillRect(0,0,c.width,c.height);g.scale(k,k);g.fillStyle='#fff';g.textBaseline='middle';
+ const t=(s,x,y,h,a='center',r=0,f)=>{g.save();g.translate(x-x0,y1-y);g.rotate(r);g.font='600 '+h+'px Barlow,Arial';g.textAlign=a;if(f)g.fillStyle=f;g.fillText(s,0,0);g.restore()};
+ const d=(x,y,r,f)=>{g.fillStyle=f;g.beginPath();g.arc(x-x0,y1-y,r,0,7);g.fill();g.fillStyle='#fff'};draw(t,d);
+ const tx=new THREE.CanvasTexture(c);tx.anisotropy=8;const p=new THREE.Mesh(new THREE.PlaneGeometry(x1-x0,y1-y0),new THREE.MeshBasicMaterial({map:tx}));p.position.set((x0+x1)/2,(y0+y1)/2,z+1.65);root.add(p)}
+
+// Boîtier (cotes du modèle imprimé, hauteur estimée)
+const pet=M(0x2a2b2d,{roughness:.8});
+box(0,0,L,W,0,Z0,pet);box(0,0,L,2.4,Z0,H-Z0,pet);box(0,W-2.4,L,W,Z0,H-Z0,pet);box(0,2.4,2.4,W-2.4,Z0,H-Z0,pet);box(L-2.4,2.4,L,W-2.4,Z0,H-Z0,pet);
+[[6.7,7],[163.7,7],[6.7,110],[163.7,110]].forEach(p=>{cyl(p[0],p[1],H/2,3.6,H-.2,'z',pet);cyl(p[0],p[1],H/2,1.3,H+.1,'z',M(0x8d6b2c))});
+// Traversées
+cyl(0,58.5,14.4,14,6,'x',M(0x3d3f42));cyl(-9,58.5,14.4,11,14,'x',M(0x4a4c50));
+const inox=M(0xc9ccd0,{metalness:.6,roughness:.35}),or=M(0xd9ad45,{metalness:.6,roughness:.35});
+cyl(L+6,27,14.4,8,12,'x',inox);cyl(L-4,27,14.4,10.5,3,'x',inox);cyl(158,27,14.4,7,14,'x',M(0x17181a));
+cyl(82.3,-5,14.4,3.1,12,'y',or);cyl(82.3,4,14.4,4,2.4,'y',or);
+
+// Modules
+const vert=M(0x2f9d57),vis=M(0xd7dadd,{metalness:.5,roughness:.4});
+const JY=[92.7,76,59,42.3,25.5,8.5],JN=['Phares','Pleins phares','Cligno droit','Huile','Compte-tours','Cligno gauche'];
+JY.forEach((y,i)=>{carte(14.5,y,54.5,y+15,Z0,0x17643a,t=>{t(JN[i],34.5,y+8.9,2.9);t('VCC',47,y+12,1.7,'right');t('OUT',47,y+7.5,1.7,'right');t('GND',47,y+3,1.7,'right');t('IN+',22.5,y+10.5,1.7,'left');t('IN-',22.5,y+4.5,1.7,'left')});
+ box(15,y+1,21.5,y+14,Z0+1.6,9,vert);box(48,y+.4,54,y+14.6,Z0+1.6,9,vert);[4.5,10.5].forEach(d=>cyl(18.2,y+d,13.1,1.7,.4,'z',vis));[3,7.5,12].forEach(d=>cyl(51,y+d,13.1,1.6,.4,'z',vis));box(32,y+2,38,y+6.4,Z0+1.6,3.5,M(0x111214))});
+const G=['EN','VP','VN','D34','D35','D32','D33','D25','D26','D27','D14','D12','D13','GND','VIN'],R=['D23','D22','TXD','RXD','D21','D19','D18','D5','TX2','RX2','D4','D2','D15','GND','3V3'];
+const ty=i=>104-3.62*i;
+carte(68.5,48.5,138.5,108.5,Z0,0x101113,t=>{G.forEach((n,i)=>t(n,78.2,ty(i),2.5,'left'));R.forEach((n,i)=>t(n,128.8,ty(i),2.5,'right'))});
+box(69.7,51,76.7,106.3,Z0+1.6,10,vert);box(130.3,51,137.3,106.3,Z0+1.6,10,vert);for(let i=0;i<15;i++){cyl(73.2,ty(i),14.1,1.45,.4,'z',vis);cyl(133.8,ty(i),14.1,1.45,.4,'z',vis)}
+carte(89.5,52,117.5,104,10,0x18191b,t=>{t('ESP32',103.5,68,5)});box(94.5,79,112.5,103,11.6,3,M(0xb9bdc1,{metalness:.5}));box(99.5,50.5,107.5,56,11.6,2.8,M(0xb9bdc1,{metalness:.5}));
+carte(64.5,8.5,100.5,35,Z0,0x2546a8,(t,d)=>{['VCC','RX','TX','GND'].forEach((n,i)=>{d(66.3,17.3+i*2.6,.8,'#e8c566');t(n,68,17.3+i*2.6,1.7,'left')});t('GPS',90,12,3.2)});box(76,14,92,28,Z0+1.6,2.6,M(0xc6c9cc,{metalness:.4}));
+carte(106.5,10.5,127.5,26.5,Z0,0x2c56b8,(t,d)=>{['INT','AD0','XCL','XDA','SDA','SCL','GND','VCC'].forEach((n,i)=>{d(108.1+i*2.54,25.2,.75,'#e8c566');t(n,108.1+i*2.54,23.9,1.55,'right',-Math.PI/2)});t('MPU6050',117,13,2.6)});
+// Plaque de résistances
+const PP=[['VP',102],['VN',97],['D34',92],['+12 V',84],['Essence',79],['Eau',74],['3V3',62],['GND',57]];
+carte(141.5,50,167,106,Z0,0xb79a5e,(t,d)=>{for(let x=143.5;x<166.5;x+=2.54)for(let y=52;y<105;y+=2.54)d(x,y,.4,'#8d7440');PP.forEach(p=>{d(143.4,p[1],1.1,'#8a2b18');t(p[0],145.4,p[1],2.5,'left',0,'#17191b')});t('Plaque',160.5,89,2.9,'center',0,'#17191b');t('résistances',160.5,85.6,2.6,'center',0,'#17191b')});
+const res=(x,y,z,r)=>{const b=cyl(x,y,z,1.1,6,'y',M(0xe0c088));if(r)b.rotation.z=Math.PI/2;return b};
+[70,66].forEach(y=>res(158,y,5.6,1));
+// Bornes de répartition empilées
+const wag=(z,c,s)=>{box(103,29,133,47,z,8.2,M(0xdedfdc));box(103,29,133,33.5,z+.1,8.3,M(c))};wag(Z0,0xd62828);wag(Z0+8.4,0x15161a);
+
+// Fils
+const w=[],GX={1:[-90,98],2:[0,116],3:[90,98],4:[-131,5],5:[-42,22],6:[41,-10],7:[131,5],8:[-90,-88],9:[0,-122],10:[90,-88]};
+const gx=n=>[150.5,27-GX[n][0]*.042,14.4+GX[n][1]*.042],g=n=>[72,ty(G.indexOf(n)),11],r=n=>[135,ty(R.indexOf(n)),11],pl=n=>[143.4,PP.find(p=>p[0]===n)[1],4.5];
+const jo=(j,k)=>[52.5,JY[j]+k,11],ji=(j,k)=>[16.5,JY[j]+k,11],gps=i=>[66.3,17.3+i*2.6,4.5],mpu=i=>[108.1+i*2.54,25.2,4.5],pg=(a,b)=>[-16,58.5+a,14.4+b];
+const v3=i=>[106+i*6,46,8],vg=i=>[106+i*6,46,16.6];
+function fil(grp,col,a,b,note,p,via,q,z){w.push({grp,col,a,b,note,p,via,q,z})}
+const ro='#d62828',no='#1a1b1d',ja='#f2c200',ve='#2a9d4a',bl='#1f6fd6',vi='#8e44c9',gr='#8a8a8a',wh='#ffffff',og='#f07c12',ma='#7a4a21',ro2='#e86aa6',cy='#18a5b8';
+// 5 V (répartition au convertisseur, hors du boîtier)
+fil('5v',ro,'Convertisseur +5 V','VIN','Premier fil 5 V, pour l\'ESP32',pg(-3,-3),[[-2,55.5],[60,55.5]],g('VIN'),25);
+fil('5v',no,'Convertisseur GND','GND (à côté de VIN)','Masse principale de l\'ESP32',pg(-1,-3),[[-2,57.5],[61.5,57.5]],g('GND'),26);
+fil('5v',ro,'Convertisseur +5 V','GX16 broche 1','Deuxième fil 5 V, gros fil, direct vers l\'écran',pg(-3,0),[[-2,54],[59,54],[59,42],[142,42]],gx(1),27);
+fil('5v',no,'Convertisseur GND','GX16 broche 2','Gros fil, retour de l\'écran',pg(-1,0),[[-2,52.5],[57.5,52.5],[57.5,40.5],[144,40.5]],gx(2),28);
+fil('5v',no,'Convertisseur GND','GX16 broche 10','Gros fil, retour des LED',pg(1,-3),[[-2,51],[56,51],[56,39],[146,39]],gx(10),29);
+// Écran
+[['D23',3,ja,'SDI (MOSI) de l\'écran'],['D18',4,ve,'SCK de l\'écran'],['D5',7,gr,'RESET de l\'écran'],['D4',6,vi,'DC/RS de l\'écran'],['D15',5,bl,'CS de l\'écran']].forEach((e,i)=>fil('gx',e[2],e[0],'GX16 broche '+e[1],e[3],r(e[0]),[[139+i*.55,ty(R.indexOf(e[0]))],[139+i*.55,46-i*1.3],[146,46-i*1.3]],gx(e[1]),24-i*1.6));
+fil('gx',wh,'D27','GX16 broche 8','Rétroéclairage de l\'écran',g('D27'),[[66.5,ty(9)],[66.5,47.5],[143,47.5]],gx(8),22);
+fil('gx',og,'D13','GX16 broche 9','Données des LED : 330 Ω en série sur ce fil',g('D13'),[[67.5,ty(12)],[67.5,44.5],[143,44.5]],gx(9),20);
+// JZK
+const S=[['D35',ro2,'10 kΩ entre OUT et VCC, sur le bornier'],['D32',cy,''],['D33',ja,''],['D26',ma,'IN+ au +12 V, IN- au manocontact'],['D14',ve,'10 à 22 kΩ + zener 15 V côté bobine'],['TX2',og,'']];
+S.forEach((e,i)=>{const d=e[0]==='TX2',n=e[0];fil('jzk',e[1],'JZK '+JN[i]+', OUT',n,e[2]||'Signal vers l\'ESP32',jo(i,7.5),d?[[58,JY[i]+7.5],[58,37.5],[140.8,37.5],[140.8,ty(8)]]:[[57+i*1.7,JY[i]+7.5],[57+i*1.7,ty(G.indexOf(n))]],d?r('TX2'):g(n),17+i*1.2)});
+for(let i=0;i<5;i++){fil('jzk',ro,'VCC JZK '+JN[i],'VCC JZK '+JN[i+1],'Pontage du 3,3 V',jo(i,12),[[55.3,JY[i]+12],[55.3,JY[i+1]+12]],jo(i+1,12),14.5);fil('jzk',no,'GND JZK '+JN[i],'GND JZK '+JN[i+1],'Pontage de la masse',jo(i,3),[[56.2,JY[i]+3],[56.2,JY[i+1]+3]],jo(i+1,3),15.5)}
+fil('jzk',ro,'VCC JZK Cligno gauche','Borne 3,3 V','3,3 V uniquement, jamais 5 V',jo(5,12),[[59.5,20.5],[59.5,48],[112,48]],v3(1),18);
+fil('jzk',no,'GND JZK Cligno gauche','Borne GND','Masse des 6 modules',jo(5,3),[[61,11.5],[61,49],[112,49]],vg(1),19);
+// Entrées 12 V
+[['Feux de croisement',ro2],['Feux de route',cy],['Clignotant droit',ja],['+12 V après contact',ro],['Bobine (négatif), via 10-22 kΩ',ve],['Clignotant gauche',og]].forEach((e,i)=>{fil('in',e[1],e[0],'JZK '+JN[i]+', IN+',i===4?'Jamais en direct sur la bobine':i===3?'Le voyant serait inversé avec IN- à la masse':'Fil 12 V du faisceau',pg(-6+i*2.4,5),[[3,58.5],[8+i*.7,58.5],[8+i*.7,JY[i]+10.5]],ji(i,10.5),17+i);
+ fil('in',i===3?ma:no,i===3?'Manocontact d\'huile':'Masse voiture','JZK '+JN[i]+', IN-',i===3?'Le contact ferme à la masse sans pression':'Même masse que l\'ESP32',pg(-6+i*2.4,-7),[[3,56.5],[12,56.5],[12,JY[i]+4.5]],ji(i,4.5),14+i*.4)});
+// Sondes
+fil('son',bl,'Plaque, sortie essence','VP','GPIO 36',pl('VP'),[[140.6,102],[140.6,113],[66,113],[66,ty(1)]],g('VP'),18);
+fil('son',og,'Plaque, sortie batterie','VN','GPIO 39',pl('VN'),[[140,97],[140,111.6],[65,111.6],[65,ty(2)]],g('VN'),20);
+fil('son',ve,'Plaque, sortie eau','D34','GPIO 34',pl('D34'),[[139.4,92],[139.4,110.2],[64,110.2],[64,ty(3)]],g('D34'),22);
+fil('son',ro,'+12 V après contact','Plaque, +12 V','Fusible 1 A sur ce fil',pg(6,3),[[4,58.5],[4,112.5],[140.8,112.5],[140.8,84]],pl('+12 V'),28);
+fil('son',bl,'Sonde d\'essence','Plaque, essence','Fil d\'origine du compteur débranché',pg(6,0),[[5.2,58.5],[5.2,111],[140.2,111],[140.2,79]],pl('Essence'),29);
+fil('son',ve,'Sonde d\'eau','Plaque, eau','Fil d\'origine du compteur débranché',pg(6,-3),[[6.4,58.5],[6.4,109.6],[139.6,109.6],[139.6,74]],pl('Eau'),30);
+fil('son',ro,'Plaque, 3V3','Borne 3,3 V','Alimente les deux ponts des sondes',pl('3V3'),[[139.8,62],[139.8,47.5],[130,47.5]],v3(4),16);
+fil('son',no,'Plaque, GND','Borne GND','',pl('GND'),[[140.8,57],[140.8,46],[130,46]],vg(4),18);
+// GPS et MPU
+fil('i2c',ro,'3V3','Borne 3,3 V','Départ du 3,3 V vers tous les modules',r('3V3'),[[138.8,ty(14)],[138.8,47.8],[124,47.8]],v3(3),15);
+fil('i2c',no,'GND (à côté de 3V3)','Borne GND','Départ de la masse des modules',r('GND'),[[139.6,ty(13)],[139.6,48.5],[124,48.5]],vg(3),17);
+fil('i2c',ro,'GPS VCC','Borne 3,3 V','',gps(0),[[62.6,17.3],[62.6,37],[100,37],[100,47.5]],v3(0),12);
+fil('i2c',no,'GPS GND','Borne GND','',gps(3),[[63.6,25.1],[63.6,36],[101,36],[101,48]],vg(0),13);
+fil('i2c',cy,'GPS TX','RX2','Le RX du GPS reste libre',gps(2),[[63,22.5],[63,38.5],[138.2,38.5],[138.2,ty(9)]],r('RX2'),21);
+fil('i2c',ro,'MPU VCC','Borne 3,3 V','',mpu(7),[[125.9,28],[118,28]],v3(2),13);
+fil('i2c',no,'MPU GND','Borne GND','',mpu(6),[[123.3,28],[118,28]],vg(2),21);
+fil('i2c',bl,'MPU SDA','D21','',mpu(4),[[118.3,36],[137.6,36],[137.6,ty(4)]],r('D21'),23);
+fil('i2c',ja,'MPU SCL','D22','',mpu(5),[[120.8,35],[137,35],[137,ty(1)]],r('D22'),24);
+// Boutons
+fil('btn',vi,'D12','Bouton Page','Autre fil du bouton à la masse, aucune résistance',g('D12'),[[63,ty(11)],[63,61],[-2,61]],pg(3,2),24);
+fil('btn',gr,'D25','Bouton Wi-Fi','Autre fil du bouton à la masse',g('D25'),[[64.4,ty(7)],[64.4,62.5],[-2,62.5]],pg(4.5,-1),25);
+
+const N={tout:['Tout','Les fils bougent un peu par rapport à la réalité : seuls le départ et l\'arrivée comptent.'],'5v':['5 V','<b>À faire au convertisseur, hors du boîtier :</b> deux fils +5 V et trois fils GND partent de lui. Les LED ne passent jamais par le VIN de l\'ESP32.'],gx:['Écran','Repère les numéros gravés du GX16. Les broches 1, 2 et 10 sont dans « 5 V ».'],jzk:['Sorties JZK','Les 6 modules sont identiques : si tu changes leur ordre, garde seulement la bonne borne d\'arrivée.'],in:['Entrées 12 V','Ces fils viennent de la voiture par le presse-étoupe. L\'huile est branchée à l\'inverse des autres.'],son:['Sondes','La plaque doit faire 26 mm de large au maximum pour tenir ici (10 trous sur 22).'],i2c:['GPS et MPU','Les bornes de répartition partagent l\'unique 3V3 de l\'ESP32. Une rouge pour le 3,3 V, une noire pour la masse.'],btn:['Boutons','Ils sortent par le presse-étoupe avec un fil de masse commun.']};
+// Étiquettes
+function eti(s,p){const c=document.createElement('canvas'),x=c.getContext('2d');x.font='600 40px Barlow,Arial';const l=x.measureText(s).width+28;c.width=l;c.height=58;x.font='600 40px Barlow,Arial';x.fillStyle='#17191b';x.fillRect(0,0,l,58);x.fillStyle='#fff';x.textBaseline='middle';x.fillText(s,14,31);
+ const m=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));m.scale.set(l*.105,6.1,1);m.position.set(...p);m.renderOrder=9;m.visible=false;root.add(m);return m}
+w.forEach((f,i)=>{f.id=f.grp+'|'+f.a+'|'+f.b;const V=(a)=>new THREE.Vector3(...a),z=f.z,P=[V(f.p)];if(f.p[0]>-10&&f.p[0]!==150.5)P.push(V([f.p[0],f.p[1],z]));f.via.forEach(q=>P.push(V([q[0],q[1],q[0]<3?14.4:z])));if(f.q[0]>-10&&f.q[0]<150)P.push(V([f.q[0],f.q[1],z]));P.push(V(f.q));
+ const cu=new THREE.CurvePath();for(let k=0;k<P.length-1;k++){const A=P[k],B=P[k+1],d=A.distanceTo(B),e=Math.min(2.2,d/2.2);const a=k?A.clone().lerp(B,e/d):A,b=k<P.length-2?B.clone().lerp(A,e/d):B;cu.add(new THREE.LineCurve3(a,b));if(k<P.length-2){const C=P[k+2],d2=B.distanceTo(C);cu.add(new THREE.QuadraticBezierCurve3(b,B,B.clone().lerp(C,Math.min(2.2,d2/2.2)/d2)))}}
+ const pts=[];cu.curves.forEach(c=>{const n=c.isLineCurve3?1:5;c.getPoints(n).forEach(p=>{if(!pts.length||pts[pts.length-1].distanceTo(p)>.01)pts.push(p)})});
+ const fin=new THREE.CurvePath();for(let k=0;k<pts.length-1;k++)fin.add(new THREE.LineCurve3(pts[k],pts[k+1]));
+ const gros=/broche (1|2|10)$/.test(f.b)&&f.grp==='5v';f.m=new THREE.Mesh(new THREE.TubeGeometry(fin,Math.max(60,Math.round(fin.getLength()/1.1)),gros?1.05:.62,8),M(f.col,{roughness:.45,transparent:true}));root.add(f.m);
+ const lib=s=>s.replace('Convertisseur ','Conv. ').replace(', sortie',' :');f.e=[eti(lib(f.a),[Math.max(f.p[0],-14),f.p[1],Math.max(f.p[2],z)+5]),eti(lib(f.b),[Math.max(f.q[0],-14),f.q[1],Math.max(f.q[2],z)+5])]});
+// Antenne
+root.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([[82.3,5,14.4],[84,12,15],[97,20,12],[97,31,5]].map(p=>new THREE.Vector3(...p))),40,.7,8),M(0x111214)));
+res(128,44.5,20,1);res(55.6,102.5,14);
+
+let G0='5v',sel=null,fait={};try{fait=JSON.parse(localStorage.getItem('cablage-esp32')||'{}')}catch(e){}
+function maj(){w.forEach(f=>{const g=G0==='tout'||f.grp===G0,on=sel?f===sel:g;f.m.material.opacity=on?1:.06;f.m.material.depthWrite=on;f.m.renderOrder=on?0:2;f.e.forEach(e=>e.visible=!!sel&&on)});
+ document.querySelectorAll('#fils button').forEach(b=>b.setAttribute('aria-pressed',!!sel&&b.dataset.id===sel.id))}
+function liste(){const u=$('#fils');u.textContent='';const F=w.filter(f=>G0==='tout'||f.grp===G0),nf=F.filter(f=>fait[f.id]).length;
+ $('#note').innerHTML=N[G0][1]+' <b>'+nf+' sur '+F.length+' fils faits.</b>';
+ F.forEach((f,i)=>{const li=document.createElement('li'),c=document.createElement('input'),b=document.createElement('button');if(fait[f.id])li.className='ok';
+  c.type='checkbox';c.id='f'+i;c.checked=!!fait[f.id];c.setAttribute('aria-label','Fait : '+f.a+' vers '+f.b);c.onchange=()=>{fait[f.id]=c.checked;try{localStorage.setItem('cablage-esp32',JSON.stringify(fait))}catch(e){}li.className=c.checked?'ok':'';const k=F.filter(x=>fait[x.id]).length;$('#note').querySelector('b:last-child').textContent=k+' sur '+F.length+' fils faits.'};
+  b.dataset.id=f.id;b.innerHTML='<i style="background:'+f.col+'"></i><span>'+f.a+' → '+f.b+(f.note?'<small>'+f.note+'</small>':'')+'</span>';b.onclick=()=>{sel=sel===f?null:f;maj()};li.append(c,b);u.append(li)})}
+Object.keys(N).forEach(k=>{const b=document.createElement('button');b.textContent=N[k][0];b.setAttribute('aria-pressed',k===G0);b.onclick=()=>{G0=k;sel=null;document.querySelectorAll('#grp button').forEach(x=>x.setAttribute('aria-pressed',x===b));liste();maj()};$('#grp').append(b)});liste();maj();
+const VU={top:[[0,-25,100],[0,-2,8]],obl:[[-35,-75,75],[0,0,5]],gx:[[-60,-35,55],[48,-20,12]]};
+function vue(n){const [p,t]=VU[n],d=new THREE.Vector3(...p).normalize(),f=(n==='gx'?210:300)*Math.max(1,1.2/cam.aspect);ctl.target.set(...t);cam.position.copy(d.multiplyScalar(f)).add(ctl.target);ctl.update()}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>vue(b.dataset.v));
+let deb=true;const ro1=new ResizeObserver(()=>{const s=$('#stage'),a=s.clientWidth,h=s.clientHeight;renderer.setSize(a,h,false);cam.aspect=a/h;cam.updateProjectionMatrix();if(deb){deb=false;vue('top')}});ro1.observe($('#stage'));
+(function loop(){requestAnimationFrame(loop);ctl.update();renderer.render(scene,cam)})();
+}
+</script>
+</body>
+</html>

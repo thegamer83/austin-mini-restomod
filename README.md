@@ -18,7 +18,7 @@ Tableau de bord numérique moderne de type "Fast Road / GT" développé pour une
 ### Affichage TFT (4 pages, bouton Page)
 1. **Page 1 – Cadrans Smiths vintage (fond crème) :** grand compte-tours central (0–8000 tr/min, zone rouge dès 7000) intégrant la **vitesse GPS numérique**, le **kilométrage total**, le **trip partiel**, la **tension de batterie** et les voyants (clignotants, feux de croisement, pleins phares). Quatre cadrans auxiliaires : jauge d'essence, rapport engagé, température d'eau et **horloge numérique** (heure GPS, passage automatique heure d'été / hiver).
 2. **Page 2 – Tableau de bord course :** barre de régime symétrique en dégradé avec valeur centrale, **rapport engagé géant** qui clignote en rouge quand il faut changer de vitesse, vitesse GPS, radar **G-Force** (latéral / accélération), distance (trip et total) et panneau moteur (eau, huile, essence, tension de batterie).
-3. **Page 3 – Performance :** chrono **0-100 km/h** (prêt / en cours / terminé, GPS à 1 Hz donc précision d'environ ±0,3 s), meilleur temps, records de vitesse max et de G (latéral, accélération, freinage) et état de l'entretien. Les records sont enregistrés en flash à l'arrêt.
+3. **Page 3 – Performance :** chrono **0-100 km/h** (prêt / en cours / terminé, départ et arrivée interpolés entre deux mesures GPS), meilleur temps, records de vitesse max et de G (latéral, accélération, freinage) et état de l'entretien. Les records sont enregistrés en flash à l'arrêt.
 
 4. **Page 4 – Réglages & système :** statut du point d'accès Wi-Fi (et adresse IP), kilométrage total, trip partiel, état du **MPU6050**, du **GPS** et du **mode démo**.
 
@@ -36,11 +36,25 @@ Intervalle réglable (10000 km par défaut). À 300 km de l'échéance ou au-del
 ### Mise à jour sans fil
 Depuis l'interface Web, envoi du fichier `firmware.bin` (PlatformIO : `.pio/build/.../firmware.bin`). Refusé si la voiture roule. Ne pas couper le contact pendant l'envoi.
 
+> La table de partitions `min_spiffs.csv` (dans `platformio.ini`) est nécessaire : elle réserve la place de deux programmes. Si la carte était en `huge_app.csv`, il faut envoyer cette version **une fois par câble USB** ; le journal de trajets est alors effacé, les réglages et le kilométrage sont conservés.
+
 ### Alerte surchauffe moteur
 Au-dessus du seuil réglable (100 °C par défaut), le message rouge `SURCHAUFFE MOTEUR` s'affiche au centre de l'écran, par-dessus la page en cours qui reste visible. Un appui sur le bouton Page le masque ; il se réarme 3 °C plus bas.
 
+### Alerte pression d'huile
+Si la pression chute moteur tournant, le message `PRESSION D'HUILE` s'affiche et les LEDs voyants clignotent en rouge. Un appui sur le bouton Page l'acquitte.
+
+### Protection moteur froid
+Tant que l'eau est sous 60 °C (réglable), un badge `FROID` s'affiche et le shift-light est avancé : tout clignote à 3500 tr/min (réglable).
+
+### Alerte de charge
+Batterie sous 13 V pendant 15 s au-dessus de 1200 tr/min : message `DEFAUT DE CHARGE`, puis badge `CHARGE` tant que le défaut dure.
+
+### Autonomie estimée
+Calculée avec la jauge, la contenance du réservoir et la consommation (affinée automatiquement en roulant). 3 L sont gardés en réserve.
+
 ### Luminosité automatique
-Quand les feux (croisement ou route) sont allumés, le rétroéclairage et les LEDs baissent progressivement. Valeurs jour / nuit réglables, fonction désactivable.
+Quand les feux (croisement ou route) sont allumés, ou après le coucher du soleil (calculé avec la position GPS), le rétroéclairage et les LEDs baissent progressivement. Valeurs jour / nuit réglables, fonction désactivable.
 
 ### Journal de trajets (mémoire interne)
 Un trajet démarre au-dessus de 5 km/h et se termine après 5 minutes d'arrêt. Chaque trajet enregistre date, heure, durée, distance, vitesse max et moyenne, température d'eau max, essence au début et à la fin. Le trajet en cours est sauvegardé toutes les 30 secondes (la coupure du contact éteint l'ESP32) et ajouté au journal au démarrage suivant. Les 60 derniers trajets sont conservés dans la mémoire interne (LittleFS) ; consultation, téléchargement CSV et effacement depuis l'interface Web.
@@ -64,6 +78,12 @@ Page dédiée, accessible depuis le tableau de bord web (bouton « Ouvrir la cal
 - Bouton **Valeurs par défaut** pour tout remettre à zéro.
 - Les réglages sont stockés en mémoire Flash (espace de noms `calib`).
 
+### Autres pages web
+- **`/live`** : compteur en direct sur le téléphone.
+- **`/couleurs`** : 5 thèmes ou couleurs personnalisées pour le cadran de la page 1.
+- **`/diag`** : état des entrées, régime, GPS et accéléromètre en direct, avec inversion possible de chaque entrée.
+- **Gyroscope** : échange et inversion des axes selon le sens de pose du boîtier.
+
 ### Persistance en mémoire Flash
 Kilométrage total, trip partiel (remise à zéro par appui long de 2 secondes sur le bouton Page, qui remet aussi à zéro les records de performance), offsets du gyroscope et configuration complète via la bibliothèque `Preferences`.
 
@@ -76,6 +96,17 @@ Kilométrage total, trip partiel (remise à zéro par appui long de 2 secondes s
 ### 🔧 Schéma des résistances et circuits d'entrée
 ![Schéma des résistances](image/schema_resistances.png)
 
+> ⚠️ **Pression d'huile :** montage inverse des autres entrées, IN+ au +12 V après contact et IN- au manocontact.
+> ⚠️ **Sondes d'essence et d'eau :** débrancher le fil du compteur d'origine avant de relier l'ESP32.
+
+### 🧩 Plaque à pastilles
+![Plaque des résistances](image/plaque_resistances.png)
+
+### 📦 Intérieur du boîtier ESP32
+![Boîtier ESP32 câblé](image/boitier_esp32_3d.png)
+
+Vue 3D interactive, fil par fil : `docs/cablage_boitier_esp32.html` (à télécharger et ouvrir dans un navigateur).
+
 ---
 
 ## 🔌 Tableaux des Assignations de Broches (Pinout)
@@ -87,6 +118,8 @@ Kilométrage total, trip partiel (remise à zéro par appui long de 2 secondes s
 
 ### 🔌 Connecteur GX16 (10 broches - Écran & LEDs)
 Un seul câble 10 fils relie le boîtier ESP32 (embase GX16 femelle) au boîtier écran (câble sortant par l'encoche du bas, fiche GX16 mâle côté ESP32).
+
+![Connecteur GX16](image/schema_gx16_connecteur.png)
 
 | Broche GX16 (10 pins) | Destination / Rôle | Broche ESP32 / Bus | Couleur suggérée |
 | :---: | :--- | :--- | :--- |
@@ -106,6 +139,9 @@ Un seul câble 10 fils relie le boîtier ESP32 (embase GX16 femelle) au boîtier
 > - Le 5 V vient **directement du convertisseur**, jamais du VIN de l'ESP32. Condensateur de 470 à 1000 µF entre 5 V et GND côté bandeau LED, au plus près de son entrée.
 > - Utiliser des fils plus gros (≥ 0,5 mm²) pour les broches 1, 2 et 10.
 > - Tester la continuité de chaque broche entre les deux fiches avant de brancher l'écran.
+
+### 💡 Sens du bandeau LED
+Les données entrent par la colonne droite (vue du conducteur), puis rangée du haut, puis colonne gauche. Réglable dans l'interface Web (« Arrivée du fil de données »).
 
 ### 🖥️ Affichage TFT (Bus SPI matériel)
 | Broche Périphérique | Rôle / Description | Broche ESP32 |

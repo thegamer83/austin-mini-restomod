@@ -49,7 +49,18 @@ Preferences preferences;
 WebServer server(80);
 
 #define NUM_LEDS 24
-CRGB leds[NUM_LEDS];
+CRGB leds[NUM_LEDS];              // ordre logique : 0 = bas de la colonne gauche vue du conducteur, 23 = bas de la colonne droite
+CRGB ledsSortie[NUM_LEDS];        // ordre réel du câblage
+bool ledsInversees = true;        // vrai = le fil de données arrive par la colonne DROITE vue du conducteur
+
+void effacerLeds() {
+  for (int i = 0; i < NUM_LEDS; i++) leds[i] = CRGB(0, 0, 0);
+}
+
+void envoyerLeds() {
+  for (int i = 0; i < NUM_LEDS; i++) ledsSortie[ledsInversees ? NUM_LEDS - 1 - i : i] = leds[i];
+  FastLED.show();
+}
 uint8_t luminositeLeds = 128;
 
 int pageActuelle = 1;
@@ -88,9 +99,89 @@ bool alerteTempActive = false;
 bool alerteTempAcquittee = false;
 bool alerteRedessiner = true;
 
+// Protection moteur froid : shift light avancé tant que l'eau n'est pas à température
+int seuilFroid = 60;             // °C (0 = fonction désactivée)
+int rpmFroid = 3500;             // régime à ne pas dépasser moteur froid
+bool moteurFroid = false;
+
+// Alerte de charge (alternateur / courroie)
+float seuilCharge = 13.0f;       // V (0 = fonction désactivée)
+bool defautCharge = false;       // la batterie n'est pas rechargée
+bool alerteChargeActive = false; // message plein écran (un appui l'acquitte, le badge CHARGE reste)
+
+// Autonomie estimée
+float reservoirL = 34.0f;        // contenance du réservoir
+float consoMoy = 7.5f;           // L/100 km, affinée automatiquement en roulant
+float consoRefPct = -1.0f;       // niveau et kilométrage au début de la mesure de consommation
+double consoRefKm = 0.0;
+int autonomieKm = -1;            // -1 = inconnue
+
+// Mode nuit au coucher du soleil (heure et position GPS)
+bool lumSoleil = true;
+bool soleilCouche = false;
+
+// Couleurs du cadran (page 1), réglables sur la page Couleurs
+const uint32_t COULEURS_DEFAUT[4] = {0xF1E0BC, 0x101010, 0xFF0000, 0xC6C3C6};
+uint32_t couleursCadran[4] = {0xF1E0BC, 0x101010, 0xFF0000, 0xC6C3C6};   // fond, chiffres, aiguille, anneau
+void appliquerCouleurs();
+
 // Tension de batterie
 float vBatterie = 12.6f;
 float vbatFacteur = 5.545f;      // (100k + 22k) / 22k : à ajuster avec un multimètre
+
+// Calibration des capteurs résistifs : 3 points (tension ADC en mV -> valeur)
+float fuelMv[3]  = {0.0f, 1650.0f, 3300.0f};
+float fuelPct[3] = {0.0f, 50.0f, 100.0f};
+float tempMv[3]  = {0.0f, 1650.0f, 3300.0f};
+float tempDeg[3] = {0.0f, 60.0f, 120.0f};
+
+// Interpolation linéaire par morceaux (points triés par tension croissante, valeurs bornées aux extrémités)
+float interpoler3(float mv, const float* xs, const float* ys) {
+  if (mv <= xs[0]) return ys[0];
+  if (mv >= xs[2]) return ys[2];
+  int i = (mv < xs[1]) ? 0 : 1;
+  float dx = xs[i + 1] - xs[i];
+  if (dx < 1.0f) return ys[i];
+  return ys[i] + (ys[i + 1] - ys[i]) * (mv - xs[i]) / dx;
+}
+
+// Trie les 3 points par tension croissante
+void trier3(float* xs, float* ys) {
+  for (int a = 0; a < 2; a++)
+    for (int b = 0; b < 2 - a; b++)
+      if (xs[b] > xs[b + 1]) {
+        float t = xs[b]; xs[b] = xs[b + 1]; xs[b + 1] = t;
+        t = ys[b]; ys[b] = ys[b + 1]; ys[b + 1] = t;
+      }
+}
+
+void chargerCalibration() {
+  preferences.begin("calib", true);
+  for (int i = 0; i < 3; i++) {
+    char k[8];
+    sprintf(k, "fm%d", i); fuelMv[i]  = preferences.getFloat(k, fuelMv[i]);
+    sprintf(k, "fp%d", i); fuelPct[i] = preferences.getFloat(k, fuelPct[i]);
+    sprintf(k, "tm%d", i); tempMv[i]  = preferences.getFloat(k, tempMv[i]);
+    sprintf(k, "td%d", i); tempDeg[i] = preferences.getFloat(k, tempDeg[i]);
+  }
+  preferences.end();
+  trier3(fuelMv, fuelPct);
+  trier3(tempMv, tempDeg);
+}
+
+void sauvegarderCalibration() {
+  trier3(fuelMv, fuelPct);
+  trier3(tempMv, tempDeg);
+  preferences.begin("calib", false);
+  for (int i = 0; i < 3; i++) {
+    char k[8];
+    sprintf(k, "fm%d", i); preferences.putFloat(k, fuelMv[i]);
+    sprintf(k, "fp%d", i); preferences.putFloat(k, fuelPct[i]);
+    sprintf(k, "tm%d", i); preferences.putFloat(k, tempMv[i]);
+    sprintf(k, "td%d", i); preferences.putFloat(k, tempDeg[i]);
+  }
+  preferences.end();
+}
 
 // Rôles des LEDs
 uint8_t roleLeds[NUM_LEDS]; 
@@ -121,8 +212,21 @@ bool gpsOk = false;
 unsigned long dernierOctetGpsRecu = 0;
 
 // Variables capteurs dynamiques
-volatile unsigned long derniereInterruptionRPM = 0;
-volatile unsigned int rpmBrut = 0;
+const uint8_t RPM_N = 5;                       // périodes mémorisées (médiane = parasites d'allumage ignorés)
+volatile uint32_t rpmDernierUs = 0;
+volatile uint32_t rpmPeriodes[RPM_N];
+volatile uint8_t rpmIdx = 0, rpmNb = 0;
+volatile uint32_t rpmImpulsions = 0;           // compteur total, pour la page Diagnostic
+unsigned int rpmBrut = 0;
+int impulsionsParTour = 2;                     // 4 cylindres 4 temps = 2 étincelles par tour
+// Entrées à inverser (bit 0 huile, 1 cligno G, 2 cligno D, 3 feux, 4 route), réglable sur la page Diagnostic
+uint8_t entreesInversees = 0;
+bool tempValide = false;                       // sonde calibrée et branchée
+bool essenceValide = false;
+unsigned long derniereVitesseMs = 0;           // dernière vitesse GPS valide
+bool nouvelleVitesse = false;                  // vrai pendant la boucle où une vitesse GPS vient d'arriver
+bool alerteHuileActive = false;                // pression d'huile basse moteur tournant
+bool alerteHuileAcquittee = false;
 float tempEau = 85.0f;
 float niveauEssence = 75.0f;
 
@@ -137,6 +241,9 @@ float gLat = 0.0f;
 float gLong = 0.0f;
 float offsetX = 0.0f;
 float offsetY = 0.0f;
+bool gyroEchange = false;   // échange les axes X et Y du capteur
+bool gyroInvLat = false;    // inverse le sens du G latéral
+bool gyroInvLong = false;   // inverse le sens du G longitudinal
 float vitesseGpsKmph = 0.0f;
 
 // Moteur arrêté : aucune impulsion RPM depuis 2 s
@@ -176,12 +283,39 @@ int ancienCursorGy = 220;
 // INTERRUPTIONS COMPTE-TOURS
 // ==========================================
 void IRAM_ATTR ISR_CompteTours() {
-  unsigned long tempsActuel = micros();
-  unsigned long intervalle = tempsActuel - derniereInterruptionRPM;
-  if (intervalle > 2000) {
-    rpmBrut = 6000000 / intervalle;
-    derniereInterruptionRPM = tempsActuel;
+  uint32_t maintenant = micros();
+  uint32_t periode = maintenant - rpmDernierUs;
+  if (periode < 2500) return;                  // rebond de bobine (2,5 ms = 12000 tr/min à 2 impulsions)
+  rpmDernierUs = maintenant;
+  rpmImpulsions = rpmImpulsions + 1;
+  if (periode > 500000) { rpmNb = 0; return; } // redémarrage après un arrêt
+  rpmPeriodes[rpmIdx] = periode;
+  rpmIdx = (rpmIdx + 1) % RPM_N;
+  if (rpmNb < RPM_N) rpmNb = rpmNb + 1;
+}
+
+// Régime = 60 000 000 / (période en µs x impulsions par tour), sur la médiane des dernières périodes
+void calculerRpm() {
+  uint32_t t[RPM_N], dernier, maintenant;
+  uint8_t n;
+  noInterrupts();
+  maintenant = micros();
+  dernier = rpmDernierUs;
+  n = rpmNb;
+  for (uint8_t i = 0; i < RPM_N; i++) t[i] = rpmPeriodes[i];
+  interrupts();
+
+  uint32_t ecoule = maintenant - dernier;
+  if (n < RPM_N || ecoule > 500000) { rpmBrut = 0; return; }
+  for (uint8_t i = 1; i < RPM_N; i++) {
+    uint32_t v = t[i];
+    int j = i - 1;
+    while (j >= 0 && t[j] > v) { t[j + 1] = t[j]; j--; }
+    t[j + 1] = v;
   }
+  uint32_t periode = t[RPM_N / 2];
+  if (ecoule > periode * 2) periode = ecoule;  // plus d'impulsions : le régime redescend tout de suite
+  rpmBrut = 60000000UL / (periode * (uint32_t)impulsionsParTour);
 }
 
 // ==========================================
@@ -231,6 +365,23 @@ void chargerRecords() {
   preferences.end();
 }
 
+void chargerConso() {
+  preferences.begin("conso", true);
+  consoMoy = constrain(preferences.getFloat("moy", 7.5f), 3.0f, 20.0f);
+  consoRefPct = preferences.getFloat("pct", -1.0f);
+  consoRefKm = preferences.getDouble("km", 0.0);
+  preferences.end();
+}
+
+void sauvegarderConso() {
+  if (modeDemo) return;
+  preferences.begin("conso", false);
+  preferences.putFloat("moy", consoMoy);
+  preferences.putFloat("pct", consoRefPct);
+  preferences.putDouble("km", consoRefKm);
+  preferences.end();
+}
+
 void chargerDonneesFlash() {
   preferences.begin("odometre", true);
   kilometrageTotal = preferences.getDouble("total", 124850.0);
@@ -253,6 +404,21 @@ void chargerDonneesFlash() {
   rpmChangement = preferences.getInt("rpmShift", 6000);
   offsetX = preferences.getFloat("offX", 0.0f);
   offsetY = preferences.getFloat("offY", 0.0f);
+  gyroEchange = preferences.getBool("gySwap", false);
+  gyroInvLat = preferences.getBool("gyInvLat", false);
+  gyroInvLong = preferences.getBool("gyInvLon", false);
+  impulsionsParTour = constrain(preferences.getInt("impTour", 2), 1, 8);
+  entreesInversees = preferences.getUChar("invIn", 0);
+  seuilFroid = preferences.getInt("tFroid", 60);
+  rpmFroid = preferences.getInt("rpmFroid", 3500);
+  seuilCharge = preferences.getFloat("vCharge", 13.0f);
+  reservoirL = preferences.getFloat("resL", 34.0f);
+  lumSoleil = preferences.getBool("lumSol", true);
+  couleursCadran[0] = preferences.getUInt("cFond", COULEURS_DEFAUT[0]);
+  couleursCadran[1] = preferences.getUInt("cEncre", COULEURS_DEFAUT[1]);
+  couleursCadran[2] = preferences.getUInt("cAig", COULEURS_DEFAUT[2]);
+  couleursCadran[3] = preferences.getUInt("cAnneau", COULEURS_DEFAUT[3]);
+  ledsInversees = preferences.getBool("ledInv", true);
   modeDemo = preferences.getBool("demo", true);
   lumAuto = preferences.getBool("lumAuto", true);
   lumJour = preferences.getInt("lumJ", 255);
@@ -263,6 +429,9 @@ void chargerDonneesFlash() {
   entretienKmDernier = preferences.getDouble("entKm", -1.0);
   preferences.end();
   chargerRecords();
+  chargerCalibration();
+  chargerConso();
+  appliquerCouleurs();
 
   preferences.begin("ledsconf", true);
   bool versionOk = (preferences.getUInt("ver", 0) == 3);   // ancienne disposition => valeurs par défaut
@@ -285,12 +454,15 @@ void chargerDonneesFlash() {
   preferences.end();
 }
 
+double kmEnregistre = -1.0;    // kilométrage actuellement en flash
+
 void sauvegarderOdometre() {
   if (modeDemo) return;  // en démo, on ne touche pas à l'odomètre enregistré
   preferences.begin("odometre", false);
   preferences.putDouble("total", kilometrageTotal);
   preferences.putDouble("trip", tripPartiel);
   preferences.end();
+  kmEnregistre = kilometrageTotal;
 }
 
 // Quand on quitte le mode démo : retour aux vraies valeurs
@@ -299,12 +471,16 @@ void sortirModeDemo() {
   kilometrageTotal = preferences.getDouble("total", 124850.0);
   tripPartiel = preferences.getDouble("trip", 0.0);
   preferences.end();
+  chargerConso();
+  autonomieKm = -1;
   chargerRecords();            // les records de la démo sont fictifs : on recharge les vrais
   chronoEtat = CH_ATTENTE;
   horlogeSynchro = false;      // l'horloge se resynchronise sur le GPS
   rapportEngage = 0;
   vitesseGpsKmph = 0.0f;
   gpsOk = false;
+  tempValide = false;          // les filtres repartent des vraies sondes
+  essenceValide = false;
 }
 
 void sauvegarderConfigGenerale() {
@@ -324,6 +500,21 @@ void sauvegarderConfigGenerale() {
   preferences.putInt("rpmShift", rpmChangement);
   preferences.putFloat("offX", offsetX);
   preferences.putFloat("offY", offsetY);
+  preferences.putBool("gySwap", gyroEchange);
+  preferences.putBool("gyInvLat", gyroInvLat);
+  preferences.putBool("gyInvLon", gyroInvLong);
+  preferences.putInt("impTour", impulsionsParTour);
+  preferences.putUChar("invIn", entreesInversees);
+  preferences.putInt("tFroid", seuilFroid);
+  preferences.putInt("rpmFroid", rpmFroid);
+  preferences.putFloat("vCharge", seuilCharge);
+  preferences.putFloat("resL", reservoirL);
+  preferences.putBool("lumSol", lumSoleil);
+  preferences.putUInt("cFond", couleursCadran[0]);
+  preferences.putUInt("cEncre", couleursCadran[1]);
+  preferences.putUInt("cAig", couleursCadran[2]);
+  preferences.putUInt("cAnneau", couleursCadran[3]);
+  preferences.putBool("ledInv", ledsInversees);
   preferences.putBool("demo", modeDemo);
   preferences.putBool("lumAuto", lumAuto);
   preferences.putInt("lumJ", lumJour);
@@ -372,20 +563,22 @@ void effacerRecords() {          // remet à zéro le chrono 0-100 et tous les r
 }
 
 void mettreAJourOdometre() {
-  unsigned long tempsActuel = millis();
-  if (tempsActuel - dernierTempsOdo >= 1000) {
-    if (vitesseGpsKmph > 2.0f) {
-      double distanceParcourue = (vitesseGpsKmph / 3600.0f) * 1.0f;
-      kilometrageTotal += distanceParcourue;
-      tripPartiel += distanceParcourue;
+  static unsigned long arretDepuis = 0;
+  unsigned long maintenant = millis();
+  unsigned long dt = maintenant - dernierTempsOdo;
+  if (dt < 1000) return;
+  dernierTempsOdo = maintenant;
+  if (dt > 5000) dt = 5000;
+  if (kmEnregistre < 0.0) kmEnregistre = kilometrageTotal;
 
-      static double dernierKmSauvegarde = kilometrageTotal;
-      if (kilometrageTotal - dernierKmSauvegarde >= 1.0) {
-        sauvegarderOdometre();
-        dernierKmSauvegarde = kilometrageTotal;
-      }
-    }
-    dernierTempsOdo = tempsActuel;
+  if (vitesseGpsKmph > 2.0f) {
+    double d = vitesseGpsKmph * (dt / 3600000.0);      // durée réellement écoulée
+    kilometrageTotal += d;
+    tripPartiel += d;
+    arretDepuis = maintenant;
+    if (kilometrageTotal - kmEnregistre >= 1.0) sauvegarderOdometre();
+  } else if (kilometrageTotal - kmEnregistre > 0.02 && maintenant - arretDepuis > 2000) {
+    sauvegarderOdometre();                             // à l'arrêt : rien n'est perdu si on coupe le contact
   }
 }
 
@@ -452,7 +645,7 @@ String journalHtml() {
   f.close();
   if (total == 0) return "<p>Aucun trajet enregistre.</p>";
 
-  String html = "<p style='font-size:12px;color:#aaa;'>" + String(total) + " trajet(s) dans le journal. Les 8 derniers :</p>";
+  String html = "<p class='note'>" + String(total) + " trajet(s) dans le journal. Les 8 derniers :</p>";
   html += "<table style='font-size:12px;width:100%;text-align:center;'><tr style='color:#aaa;'><td>Date</td><td>Debut</td><td>Min</td><td>Km</td><td>Vmax</td><td>Vmoy</td><td>Eau</td></tr>";
   int nb = (total < 8) ? total : 8;
   for (int k = 0; k < nb; k++) {
@@ -482,62 +675,147 @@ void handleTrips() {
   }
 }
 
+// ==========================================
+// STYLE COMMUN DES PAGES WEB
+// ==========================================
+const char CSS_WEB[] PROGMEM = R"css(
+:root{--bg:#14161a;--card:#1e2127;--card2:#262a32;--line:#323843;--txt:#eceef2;--mut:#98a1b0;--acc:#e0463c;--ok:#2fb36a;--blue:#3b8de0;--vio:#8a5cd6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;line-height:1.45;-webkit-text-size-adjust:100%}
+header{background:linear-gradient(135deg,#2b0f0d,#14161a 70%);border-bottom:2px solid var(--acc);padding:22px 16px 16px;text-align:center}
+header h1{margin:0;font-size:24px;letter-spacing:.5px}header p{margin:4px 0 0;color:var(--mut);font-size:13px}
+nav{display:flex;gap:8px;overflow-x:auto;padding:10px 12px;background:var(--bg);position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line);scrollbar-width:none}
+nav a{flex:none;color:var(--txt);text-decoration:none;font-size:13px;background:var(--card2);padding:6px 12px;border-radius:99px;border:1px solid var(--line)}
+main{max-width:640px;margin:0 auto;padding:12px 14px 90px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+h2{margin:18px 0 6px;font-size:20px}
+h3{margin:0 0 10px;font-size:16px;color:#fff;border-left:4px solid var(--acc);padding-left:10px}
+p{margin:8px 0}b{color:#fff}
+small,.note{color:var(--mut);font-size:12px}
+a{color:#6db3ff}
+.btn,button,input[type=submit]{display:inline-block;background:var(--blue);color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;margin:4px 6px 4px 0}
+.btn.btn-red{background:#c9372d}.btn.btn-green{background:var(--ok)}.btn.btn-violet{background:var(--vio)}.btn.btn-ghost{background:var(--card2);border:1px solid var(--line)}
+.btn:active,button:active{transform:scale(.97)}
+label{display:block;margin:14px 0 5px;color:var(--mut);font-size:13px}
+input[type=text],input[type=number],select,input[type=file]{width:100%;padding:10px 12px;background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:10px;font-size:15px}
+input[type=text]:focus,select:focus{outline:2px solid var(--acc);border-color:var(--acc)}
+input[type=color]{width:44px;height:38px;padding:2px;background:var(--card2);border:1px solid var(--line);border-radius:8px}
+form br{display:none}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:6px 4px;text-align:left;border-bottom:1px solid var(--line)}
+td input[type=text]{width:86px;padding:8px}td button{margin:0;padding:7px 10px;font-size:13px}
+.led-row{background:var(--card2);padding:8px 10px;margin:6px 0;border-radius:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.led-row span{font-weight:600;min-width:52px}.led-row select{width:auto;flex:1;min-width:130px;padding:7px}
+.led-row label{display:inline;margin:0;color:var(--txt)}.led-row button{margin:0;padding:7px 10px;font-size:13px}
+.led-row input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+.savebar{position:fixed;left:0;right:0;bottom:0;background:rgba(20,22,26,.92);backdrop-filter:blur(6px);padding:10px;text-align:center;border-top:1px solid var(--line);z-index:6}
+.savebar .btn,.savebar input{width:92%;max-width:560px;font-size:16px;margin:0}
+.msg{text-align:center;padding:40px 16px}.msg h2{margin-top:10px}
+.live{display:flex;gap:10px;flex-wrap:wrap}.live div{flex:1;min-width:120px;background:var(--card2);border-radius:10px;padding:10px;text-align:center}
+.live big{display:block;font-size:22px;font-weight:700;color:#fff}
+)css";
+
+String enteteWeb(const String& titre, const String& sousTitre, const String& extraHead = "", const String& nav = "") {
+  String h = "<!DOCTYPE html><html lang='fr'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
+  h += "<meta name='theme-color' content='#14161a'><title>" + titre + "</title><style>";
+  h += FPSTR(CSS_WEB);
+  h += "</style>" + extraHead + "</head><body><header><h1>" + titre + "</h1><p>" + sousTitre + "</p></header>";
+  if (nav.length()) h += "<nav>" + nav + "</nav>";
+  h += "<main>";
+  return h;
+}
+
+String pageMessage(const String& titre, const String& texte = "", bool succes = true) {
+  String h = enteteWeb("Austin Mini", "Dashboard");
+  h += "<div class='card msg'><div style='font-size:42px'>" + String(succes ? "&#10003;" : "&#9888;") + "</div><h2>" + titre + "</h2>";
+  if (texte.length()) h += "<p>" + texte + "</p>";
+  h += "<a class='btn' href='/'>Retour au Dashboard</a></div></main></body></html>";
+  return h;
+}
+
 void handleTripsClear() {
   if (fsOk) LittleFS.remove(FICHIER_JOURNAL);
-  server.send(200, "text/html", "<html><head><meta charset='UTF-8'></head><body style='font-family:Arial;background:#222;color:#fff;text-align:center;padding:30px;'><h2>Journal efface</h2><a href='/' style='color:#6cf;'>Retour au Dashboard</a></body></html>");
+  server.send(200, "text/html", pageMessage("Journal efface"));
 }
 
 // ==========================================
 // SERVEUR WEB DE CONFIGURATION
 // ==========================================
+// Envoie la page au fur et à mesure : évite une chaîne de 40 Ko en mémoire
+void envoyerMorceau(String &html, size_t mini = 0) {
+  if (html.length() == 0 || html.length() < mini) return;
+  server.sendContent(html);
+  html = "";
+}
+
 void handleRoot() {
-  String html = "<html lang='fr'><head><meta charset='UTF-8'><title>Dashboard Austin Mini</title>";
-  html += "<style>body{font-family:Arial;background:#222;color:#fff;text-align:center;padding:15px;}";
-  html += ".card{background:#333;padding:15px;margin:10px auto;border-radius:8px;max-width:540px;text-align:left;}";
-  html += "input[type=text], select{padding:4px;} label{display:inline-block;width:180px;}";
-  html += ".led-row{background:#2a2a2a;padding:6px;margin:4px 0;border-radius:4px;display:flex;justify-content:space-between;align-items:center;}button{padding:4px 8px;}</style>";
-  html += "<script>function loc(i){var c=document.getElementsByName('c_'+i)[0].value.substring(1);fetch('/locate?led='+i+'&c='+c);}</script></head>";
-  html += "<body><h1>Austin Mini - Dashboard</h1>";
-  
+  String nav = "<a href='#capteurs'>Capteurs</a><a href='#entretien'>Entretien</a><a href='#records'>Records</a><a href='#journal'>Trajets</a><a href='#reglages'>Reglages</a><a href='#maj'>Mise a jour</a>";
+  String html = enteteWeb("Austin Mini", "Dashboard digital &middot; configuration",
+    "<script>function loc(i){var c=document.getElementsByName('c_'+i)[0].value.substring(1);fetch('/locate?led='+i+'&c='+c);}</script>", nav);
+
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html", "");
+  envoyerMorceau(html);
+
+  // Mesures en direct
+  html += "<div class='card'><h3>Mesures</h3><div class='live'>";
+  html += "<div><big>" + String(vBatterie, 1) + " V</big><small>Batterie</small></div>";
+  html += "<div><big>" + (tempValide ? String((int)tempEau) : String("--")) + " &deg;C</big><small>Eau</small></div>";
+  html += "<div><big>" + (essenceValide ? String((int)niveauEssence) : String("--")) + " %</big><small>Essence</small></div>";
+  html += "<div><big>" + String((long)kilometrageTotal) + "</big><small>km total</small></div></div></div>";
+
+  html += "<div class='card'><h3>En roulant</h3><p>Compteur en direct sur le telephone, et couleurs du cadran.</p>";
+  html += "<a href='/live' class='btn btn-green'>Compteur en direct</a> <a href='/couleurs' class='btn btn-violet'>Couleurs du cadran</a></div>";
+  html += "<div class='card' id='capteurs'><h3>Calibration des capteurs</h3><p>Jauge d'essence, sonde de temperature et tension batterie.</p>";
+  html += "<a href='/calib' class='btn btn-violet'>Ouvrir la calibration</a> <a href='/diag' class='btn btn-ghost'>Diagnostic des entrees</a></div>\n";
   // Gyroscope
   html += "<div class='card'><h3>Gyroscope (G-meter)</h3>";
   if (mpuOk) {
     html += "<p>Voiture a l'arret, sur sol plat, puis appuie :</p>";
-    html += "<a href='/calibrate' style='background:#2980b9;color:#fff;padding:8px 15px;text-decoration:none;border-radius:4px;display:inline-block;'>Calibrer le gyroscope</a>";
-    html += "<p style='font-size:12px;color:#aaa;'>Decalage actuel : X = " + String(offsetX, 3) + " m/s2, Y = " + String(offsetY, 3) + " m/s2</p>";
+    html += "<a href='/calibrate' class='btn'>Calibrer le gyroscope</a>";
+    html += "<p class='note'>Decalage actuel : X = " + String(offsetX, 3) + " m/s2, Y = " + String(offsetY, 3) + " m/s2</p>";
+    html += "<p>Sens des axes (boitier pose dans un autre sens) :</p>";
+    html += "<form action='/gyroaxes' method='get'>";
+    html += "<label><input type='checkbox' name='sw' value='1'" + String(gyroEchange ? " checked" : "") + "> Echanger lateral et longitudinal</label><br>";
+    html += "<label><input type='checkbox' name='il' value='1'" + String(gyroInvLat ? " checked" : "") + "> Inverser le G lateral</label><br>";
+    html += "<label><input type='checkbox' name='io' value='1'" + String(gyroInvLong ? " checked" : "") + "> Inverser le G longitudinal</label><br>";
+    html += "<button class='btn' type='submit'>Enregistrer</button></form>";
   } else {
-    html += "<p style='color:#e74c3c;'>MPU6050 non detecte !</p>";
+    html += "<p style='color:#ff6b61;'>MPU6050 non detecte !</p>";
   }
   html += "</div>";
 
+  envoyerMorceau(html);
   // Journal de trajets
-  html += "<div class='card'><h3>Journal de trajets</h3>";
+  html += "<div class='card' id='journal'><h3>Journal de trajets</h3>";
   html += journalHtml();
-  html += "<br><a href='/trips' style='background:#2980b9;color:#fff;padding:8px 15px;text-decoration:none;border-radius:4px;display:inline-block;'>Telecharger (CSV)</a> ";
-  html += "<a href='/trips_clear' onclick=\"return confirm('Effacer tout le journal ?')\" style='background:#c0392b;color:#fff;padding:8px 15px;text-decoration:none;border-radius:4px;display:inline-block;'>Effacer</a></div>";
+  html += "<br><a href='/trips' class='btn'>Telecharger (CSV)</a> ";
+  html += "<a href='/trips_clear' onclick=\"return confirm('Effacer tout le journal ?')\" class='btn btn-red'>Effacer</a></div>";
 
+  envoyerMorceau(html);
   // Entretien
   long kmR = entretienKmRestants();
-  html += "<div class='card'><h3>Entretien (vidange)</h3>";
+  html += "<div class='card' id='entretien'><h3>Entretien (vidange)</h3>";
   if (kmR >= 0) html += "<p>Prochaine vidange dans <b>" + String(kmR) + " km</b> (a " + String((long)(entretienKmDernier + entretienIntervalle)) + " km).</p>";
-  else html += "<p style='color:#e74c3c;'>Vidange <b>depassee de " + String(-kmR) + " km</b> !</p>";
-  html += "<a href='/service' onclick=\"return confirm('Entretien effectue ? Le compteur repart de zero.')\" style='background:#27ae60;color:#fff;padding:8px 15px;text-decoration:none;border-radius:4px;display:inline-block;'>Entretien effectue</a></div>";
+  else html += "<p style='color:#ff6b61;'>Vidange <b>depassee de " + String(-kmR) + " km</b> !</p>";
+  html += "<a href='/service' onclick=\"return confirm('Entretien effectue ? Le compteur repart de zero.')\" class='btn btn-green'>Entretien effectue</a></div>";
 
+  envoyerMorceau(html);
   // Records
-  html += "<div class='card'><h3>Records</h3>";
+  html += "<div class='card' id='records'><h3>Records</h3>";
   html += "<p>Meilleur 0-100 km/h : <b>" + (meilleur0100 > 0.0f ? String(meilleur0100, 1) + " s" : String("--")) + "</b><br>";
   html += "Vitesse max : <b>" + String((int)vitesseMaxRecord) + " km/h</b><br>";
   html += "G lateral max : <b>" + String(gLatMax, 2) + "</b> | G accel max : <b>" + String(gAccMax, 2) + "</b> | G freinage max : <b>" + String(gFreinMax, 2) + "</b></p>";
-  html += "<a href='/records_reset' onclick=\"return confirm('Remettre les records a zero ?')\" style='background:#c0392b;color:#fff;padding:8px 15px;text-decoration:none;border-radius:4px;display:inline-block;'>Remettre a zero</a></div>";
+  html += "<a href='/records_reset' onclick=\"return confirm('Remettre les records a zero ?')\" class='btn btn-red'>Remettre a zero</a></div>";
 
+  envoyerMorceau(html);
   // Mise à jour sans fil
-  html += "<div class='card'><h3>Mise a jour du programme (Wi-Fi)</h3>";
-  html += "<p style='font-size:12px;color:#aaa;'>Voiture a l'arret uniquement. Choisis le fichier firmware.bin compile (PlatformIO : .pio/build/.../firmware.bin), puis envoie-le. Ne coupe pas le contact pendant l'envoi.</p>";
+  html += "<div class='card' id='maj'><h3>Mise a jour du programme (Wi-Fi)</h3>";
+  html += "<p class='note'>Voiture a l'arret uniquement. Choisis le fichier firmware.bin compile (PlatformIO : .pio/build/.../firmware.bin), puis envoie-le. Ne coupe pas le contact pendant l'envoi.</p>";
   html += "<form method='POST' action='/update' enctype='multipart/form-data'><input type='file' name='firmware' accept='.bin'> ";
-  html += "<input type='submit' value='Mettre a jour' style='padding:6px 12px;'></form></div>";
+  html += "<br><input type='submit' value='Mettre a jour'></form></div>";
 
-  html += "<div class='card'><h3>Parametres Generaux, Odométre & Seuils RPM</h3>";
-  html += "<form action='/save' method='GET'>";
+  html += "<div class='card' id='reglages'><h3>Parametres Generaux, Odometre & Seuils RPM</h3>";
+  html += "<form action='/save' method='POST'><input type='hidden' name='odoOrig' value='" + String(kilometrageTotal, 1) + "'>";
   html += "<label>Mode demo (valeurs simulees):</label><select name='demo'><option value='1'" + String(modeDemo ? " selected" : "") + ">Active</option><option value='0'" + String(!modeDemo ? " selected" : "") + ">Desactive</option></select><br><br>";
   html += "<label>Kilometrage Total (km):</label><input type='text' name='odoTotal' value='" + String(kilometrageTotal, 1) + "'><br><br>";
   html += "<label>Intensite LEDs:</label><input type='text' name='ledBright' value='" + String(luminositeLeds) + "'><br><br>";
@@ -547,15 +825,24 @@ void handleRoot() {
   html += "<label>Seuil RPM Bleu:</label><input type='text' name='rpmBleu' value='" + String(rpmSeuilBleu) + "'><br><br>";
   html += "<label>RPM Max (Seuil/Max):</label><input type='text' name='rpmMax' value='" + String(seuilRpmMax) + "'><br><br>";
 
+  html += "<label>Impulsions RPM par tour (4 cylindres = 2):</label><input type='text' name='impT' value='" + String(impulsionsParTour) + "'>";
+  envoyerMorceau(html);
   html += "<h3>Ecran, alertes et batterie</h3>";
   html += "<label>Luminosite auto (feux):</label><select name='lumAuto'><option value='1'" + String(lumAuto ? " selected" : "") + ">Active</option><option value='0'" + String(!lumAuto ? " selected" : "") + ">Desactivee</option></select><br><br>";
+  html += "<label>Mode nuit au coucher du soleil (GPS):</label><select name='lumSol'><option value='1'" + String(lumSoleil ? " selected" : "") + ">Active</option><option value='0'" + String(!lumSoleil ? " selected" : "") + ">Desactive</option></select>";
   html += "<label>Luminosite jour (20-255):</label><input type='text' name='lumJ' value='" + String(lumJour) + "'><br><br>";
   html += "<label>Luminosite nuit (5-255):</label><input type='text' name='lumN' value='" + String(lumNuit) + "'><br><br>";
   html += "<label>Alerte surchauffe (&deg;C):</label><input type='text' name='surch' value='" + String(seuilSurchauffe) + "'><br><br>";
+  html += "<label>Moteur froid sous (&deg;C, 0 = desactive):</label><input type='text' name='tFroid' value='" + String(seuilFroid) + "'>";
+  html += "<label>Regime max moteur froid (RPM):</label><input type='text' name='rpmFroid' value='" + String(rpmFroid) + "'>";
+  html += "<label>Alerte de charge sous (V, 0 = desactivee):</label><input type='text' name='vCharge' value='" + String(seuilCharge, 1) + "'>";
+  html += "<label>Contenance du reservoir (L):</label><input type='text' name='resL' value='" + String(reservoirL, 0) + "'>";
+  html += "<label>Consommation (L/100 km, affinee automatiquement):</label><input type='hidden' name='consoOrig' value='" + String(consoMoy, 1) + "'><input type='text' name='conso' value='" + String(consoMoy, 1) + "'>";
   html += "<label>Intervalle entretien (km):</label><input type='text' name='entInt' value='" + String(entretienIntervalle) + "'><br><br>";
   html += "<label>Facteur tension batterie:</label><input type='text' name='vbatF' value='" + String(vbatFacteur, 3) + "'><br>";
-  html += "<p style='font-size:12px;color:#aaa;'>Tension lue : <b>" + String(vBatterie, 2) + " V</b>. Compare avec un multimetre : nouveau facteur = ancien facteur x tension reelle / tension lue.</p>";
+  html += "<p class='note'>Tension lue : <b>" + String(vBatterie, 2) + " V</b>. Compare avec un multimetre : nouveau facteur = ancien facteur x tension reelle / tension lue.</p>";
 
+  envoyerMorceau(html);
   html += "<h3>Boite de vitesses (calcul du rapport engage)</h3>";
   html += "<label>Rapport 1ere:</label><input type='text' name='g1' value='" + String(ratioBoite[0], 3) + "'><br><br>";
   html += "<label>Rapport 2eme:</label><input type='text' name='g2' value='" + String(ratioBoite[1], 3) + "'><br><br>";
@@ -564,11 +851,12 @@ void handleRoot() {
   html += "<label>Rapport de pont:</label><input type='text' name='pont' value='" + String(ratioPont, 3) + "'><br><br>";
   html += "<label>Circonference roue (mm):</label><input type='text' name='circ' value='" + String(circRoueMm) + "'><br><br>";
   html += "<label>Changement de rapport (RPM):</label><input type='text' name='rpmShift' value='" + String(rpmChangement) + "'><br>";
-  html += "<p style='font-size:12px;color:#aaa;'>Ratio total mesure en ce moment (regime x circonference / vitesse) : <b>" + String(ratioMesure, 2) + "</b><br>";
+  html += "<p class='note'>Ratio total mesure en ce moment (regime x circonference / vitesse) : <b>" + String(ratioMesure, 2) + "</b><br>";
   html += "Roule sur chaque rapport et compare : 1ere x pont, 2eme x pont, etc.</p>";
 
   html += "<h3>Configuration Bandeau LEDs (24 LEDs)</h3>";
-  html += "<p style='font-size:12px;color:#aaa;'>LED 0-3 : voyants gauche | LED 4-19 : shift light (16) | LED 20-23 : voyants droite</p>";
+  html += "<label>Arrivee du fil de donnees (vu du conducteur):</label><select name='ledInv'><option value='1'" + String(ledsInversees ? " selected" : "") + ">Colonne droite</option><option value='0'" + String(!ledsInversees ? " selected" : "") + ">Colonne gauche</option></select>";
+  html += "<p class='note'>LED 0-3 : voyants gauche | LED 4-19 : shift light (16) | LED 20-23 : voyants droite</p>";
   for (int i = 0; i < NUM_LEDS; i++) {
     char hexColor[8];
     sprintf(hexColor, "#%06X", couleurLeds[i]);
@@ -591,10 +879,12 @@ void handleRoot() {
     html += "<button type='button' onclick='loc(" + String(i) + ")'>Reperer</button>";
     html += "<label style='width:auto;'><input type='checkbox' name='b_" + String(i) + "'" + String(clignoteLeds[i] ? " checked" : "") + "> Clignote</label>";
     html += "</div>";
+    envoyerMorceau(html, 3000);
   }
 
-  html += "<br><center><input type='submit' value='Enregistrer tout' style='padding:10px 25px;background:#c0392b;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:16px;'></center></form></div></body></html>";
-  server.send(200, "text/html", html);
+  html += "<div class='savebar'><input type='submit' class='btn btn-red' value='Enregistrer tout'></div></form></div></main></body></html>";
+  envoyerMorceau(html);
+  server.sendContent("");          // fin de la page
 }
 
 void handleSave() {
@@ -602,15 +892,23 @@ void handleSave() {
     bool etaitDemo = modeDemo;
     if (server.hasArg("demo")) modeDemo = (server.arg("demo") == "1");
     if (etaitDemo && !modeDemo) sortirModeDemo();
-    if (server.hasArg("odoTotal") && !etaitDemo) {      // en démo, le kilométrage affiché est fictif
-      kilometrageTotal = server.arg("odoTotal").toFloat();
+    // Kilométrage : seulement s'il a été modifié à la main (sinon une page restée ouverte effacerait les km roulés).
+    // En démo, le kilométrage affiché est fictif : on n'y touche pas.
+    if (server.hasArg("odoTotal") && !etaitDemo && server.arg("odoTotal") != server.arg("odoOrig")) {
+      double nouveau = server.arg("odoTotal").toDouble();
+      if (nouveau >= 0.0 && nouveau < 1000000.0) {
+        entretienKmDernier += nouveau - kilometrageTotal;   // les km restants avant vidange ne changent pas
+        kilometrageTotal = nouveau;
+      }
     }
+    if (server.hasArg("ledInv")) ledsInversees = (server.arg("ledInv") == "1");
     luminositeLeds = constrain(server.arg("ledBright").toInt(), 10, 255);
-    rpmMinShift = server.arg("rpmMin").toInt();
-    rpmSeuilVert = server.arg("rpmVert").toInt();
-    rpmSeuilRouge = server.arg("rpmRouge").toInt();
-    rpmSeuilBleu = server.arg("rpmBleu").toInt();
-    seuilRpmMax = server.arg("rpmMax").toInt();
+    rpmMinShift = constrain(server.arg("rpmMin").toInt(), 0, 10000);
+    rpmSeuilVert = constrain(server.arg("rpmVert").toInt(), 0, 10000);
+    rpmSeuilRouge = constrain(server.arg("rpmRouge").toInt(), 0, 10000);
+    rpmSeuilBleu = constrain(server.arg("rpmBleu").toInt(), 0, 10000);
+    seuilRpmMax = constrain(server.arg("rpmMax").toInt(), 3000, 10000);
+    if (server.hasArg("impT")) impulsionsParTour = constrain(server.arg("impT").toInt(), 1, 8);
 
     if (server.hasArg("surch")) {
       lumAuto = (server.arg("lumAuto") == "1");
@@ -618,6 +916,18 @@ void handleSave() {
       lumNuit = constrain(server.arg("lumN").toInt(), 5, 255);
       seuilSurchauffe = constrain(server.arg("surch").toInt(), 80, 130);
       vbatFacteur = constrain(server.arg("vbatF").toFloat(), 1.0f, 20.0f);
+      if (server.hasArg("tFroid")) {
+        lumSoleil = (server.arg("lumSol") == "1");
+        if (!lumSoleil) soleilCouche = false;
+        seuilFroid = constrain(server.arg("tFroid").toInt(), 0, 90);
+        rpmFroid = constrain(server.arg("rpmFroid").toInt(), 2000, 6000);
+        seuilCharge = constrain(server.arg("vCharge").toFloat(), 0.0f, 14.0f);
+        reservoirL = constrain(server.arg("resL").toFloat(), 15.0f, 80.0f);
+        if (server.arg("conso") != server.arg("consoOrig")) {
+          consoMoy = constrain(server.arg("conso").toFloat(), 3.0f, 20.0f);
+          sauvegarderConso();
+        }
+      }
       if (server.hasArg("entInt")) entretienIntervalle = constrain(server.arg("entInt").toInt(), 500, 30000);
     }
 
@@ -650,10 +960,10 @@ void handleSave() {
     }
     sauvegarderConfigLeds();
 
-    server.send(200, "text/html", "<h2>Parametres et Odomètre enregistres avec succes !</h2><br><a href='/'>Retour au Dashboard</a>");
+    server.send(200, "text/html", pageMessage("Parametres enregistres", "Parametres, odometre et LEDs sauvegardes."));
     return;
   }
-  server.send(400, "text/html", "Erreur de parametre");
+  server.send(400, "text/html", pageMessage("Erreur de parametre", "", false));
 }
 
 // Calibration du gyroscope : moyenne de 100 mesures, voiture à l'arrêt sur sol plat
@@ -678,15 +988,226 @@ void calibrerGyro() {
 }
 
 void handleCalibrate() {
-  String html = "<html><head><meta charset='UTF-8'></head><body style='font-family:Arial;background:#222;color:#fff;text-align:center;padding:30px;'>";
   if (mpuOk) {
     calibrerGyro();
-    html += "<h2>Gyroscope calibre !</h2><p>Decalage X = " + String(offsetX, 3) + " m/s2, Y = " + String(offsetY, 3) + " m/s2</p>";
+    server.send(200, "text/html", pageMessage("Gyroscope calibre", "Decalage X = " + String(offsetX, 3) + " m/s2, Y = " + String(offsetY, 3) + " m/s2"));
   } else {
-    html += "<h2>MPU6050 non detecte</h2>";
+    server.send(200, "text/html", pageMessage("MPU6050 non detecte", "", false));
   }
-  html += "<br><a href='/' style='color:#6cf;'>Retour au Dashboard</a></body></html>";
-  server.send(200, "text/html", html);
+}
+
+void handleGyroAxes() {
+  gyroEchange = server.hasArg("sw");
+  gyroInvLat = server.hasArg("il");
+  gyroInvLong = server.hasArg("io");
+  sauvegarderConfigGenerale();
+  server.send(200, "text/html", pageMessage("Axes enregistres", String("Echange : ") + (gyroEchange ? "oui" : "non") + " | Lateral inverse : " + (gyroInvLat ? "oui" : "non") + " | Longitudinal inverse : " + (gyroInvLong ? "oui" : "non")));
+}
+
+// ---- Calibration des capteurs (page /calib) ----
+void handleCalibLive() {
+  String j = "{\"fuel\":" + String(analogReadMilliVolts(PIN_FUEL)) + ",\"temp\":" + String(analogReadMilliVolts(PIN_TEMP));
+  j += ",\"vbat\":" + String(vBatterie, 2) + ",\"fuelPct\":" + String(niveauEssence, 0) + ",\"tempC\":" + String(tempEau, 0) + "}";
+  server.send(200, "application/json", j);
+}
+
+void handleCalib() {
+  // Enregistrement
+  if (server.hasArg("save")) {
+    for (int i = 0; i < 3; i++) {
+      fuelMv[i]  = constrain(server.arg("fm" + String(i)).toFloat(), 0.0f, 3300.0f);
+      fuelPct[i] = constrain(server.arg("fp" + String(i)).toFloat(), 0.0f, 100.0f);
+      tempMv[i]  = constrain(server.arg("tm" + String(i)).toFloat(), 0.0f, 3300.0f);
+      tempDeg[i] = constrain(server.arg("td" + String(i)).toFloat(), -20.0f, 200.0f);
+    }
+    if (server.hasArg("vreel") && server.arg("vreel").toFloat() > 5.0f && vBatterie > 1.0f) {
+      vbatFacteur = constrain(vbatFacteur * server.arg("vreel").toFloat() / vBatterie, 1.0f, 20.0f);
+      vBatterie = server.arg("vreel").toFloat();
+      sauvegarderConfigGenerale();
+    }
+    sauvegarderCalibration();
+  }
+  if (server.hasArg("reset")) {
+    const float d0[3] = {0.0f, 1650.0f, 3300.0f};
+    const float p0[3] = {0.0f, 50.0f, 100.0f};
+    const float t0[3] = {0.0f, 60.0f, 120.0f};
+    for (int i = 0; i < 3; i++) { fuelMv[i] = d0[i]; fuelPct[i] = p0[i]; tempMv[i] = d0[i]; tempDeg[i] = t0[i]; }
+    sauvegarderCalibration();
+  }
+
+  String h = enteteWeb("Calibration", "Jauge d'essence &middot; temperature &middot; batterie");
+  h += "<p class='note'>Place le capteur dans l'etat voulu, clique sur Capturer pour relever la tension, saisis la valeur reelle correspondante, puis enregistre. Les 3 points sont tries automatiquement.</p>";
+  h += "<form method='GET' action='/calib'><input type='hidden' name='save' value='1'>";
+
+  h += "<div class='card'><h3>Jauge d'essence</h3><p>Tension lue : <b id='lf'>--</b> mV &rarr; affiche <b id='lfp'>--</b> %</p><table>";
+  const char* nomF[3] = {"Reservoir vide", "Demi", "Plein"};
+  for (int i = 0; i < 3; i++) {
+    h += "<tr><td>" + String(nomF[i]) + "</td><td><input type='text' name='fm" + String(i) + "' id='fm" + String(i) + "' value='" + String(fuelMv[i], 0) + "'> mV</td>";
+    h += "<td><button type='button' onclick=\"cap('fm" + String(i) + "','fuel')\">Capturer</button></td>";
+    h += "<td><input type='text' name='fp" + String(i) + "' value='" + String(fuelPct[i], 0) + "'> %</td></tr>";
+  }
+  h += "</table></div>";
+
+  h += "<div class='card'><h3>Sonde de temperature d'eau</h3><p>Tension lue : <b id='lt'>--</b> mV &rarr; affiche <b id='ltc'>--</b> &deg;C</p><table>";
+  const char* nomT[3] = {"Froid", "Chaud (thermometre)", "Tres chaud"};
+  for (int i = 0; i < 3; i++) {
+    h += "<tr><td>" + String(nomT[i]) + "</td><td><input type='text' name='tm" + String(i) + "' id='tm" + String(i) + "' value='" + String(tempMv[i], 0) + "'> mV</td>";
+    h += "<td><button type='button' onclick=\"cap('tm" + String(i) + "','temp')\">Capturer</button></td>";
+    h += "<td><input type='text' name='td" + String(i) + "' value='" + String(tempDeg[i], 0) + "'> &deg;C</td></tr>";
+  }
+  h += "</table><p class='note'>Une temperature de reference : moteur froid = temperature ambiante, puis un thermometre infrarouge ou la jauge d'origine a chaud.</p></div>";
+
+  h += "<div class='card'><h3>Tension batterie</h3><p>Tension lue : <b id='lv'>" + String(vBatterie, 2) + "</b> V (facteur " + String(vbatFacteur, 3) + ")</p>";
+  h += "<label>Tension reelle au multimetre (V) : </label><input type='text' name='vreel' placeholder='ex. 12.6'>";
+  h += "<p class='note'>Laisse vide pour ne pas changer. Le facteur est recalcule automatiquement.</p></div>";
+
+  h += "<input type='submit' class='btn btn-green' value='Enregistrer'> ";
+  h += "<a href='/calib?reset=1' onclick=\"return confirm('Revenir aux valeurs par defaut ?')\" class='btn btn-ghost'>Valeurs par defaut</a> ";
+  h += "<a href='/' class='btn btn-ghost'>Retour</a></form>";
+  h += "<script>var L={};function upd(){fetch('/calib_live').then(r=>r.json()).then(d=>{L=d;lf.textContent=d.fuel;lfp.textContent=d.fuelPct;lt.textContent=d.temp;ltc.textContent=d.tempC;lv.textContent=d.vbat;});}";
+  h += "function cap(id,k){document.getElementById(id).value=L[k];}setInterval(upd,1000);upd();</script></main></body></html>";
+  server.send(200, "text/html", h);
+}
+
+// ---- Compteur en direct sur le téléphone (page /live) ----
+void handleLiveJson() {
+  char b[420];
+  const char* al = alerteHuileActive || (etatAlerteHuile && !moteurCoupe) ? "PRESSION D'HUILE"
+                 : (tempValide && tempEau > seuilSurchauffe) ? "SURCHAUFFE MOTEUR"
+                 : defautCharge ? "DEFAUT DE CHARGE" : "";
+  snprintf(b, sizeof(b),
+           "{\"rpm\":%d,\"max\":%d,\"red\":%d,\"v\":%d,\"g\":%d,\"t\":%d,\"f\":%d,\"a\":%d,\"vb\":%.1f,"
+           "\"gl\":%.2f,\"ga\":%.2f,\"trip\":%.1f,\"odo\":%ld,\"froid\":%d,\"off\":%d,\"cg\":%d,\"cd\":%d,\"fx\":%d,\"rt\":%d,\"al\":\"%s\"}",
+           (int)rpmBrut, seuilRpmMax, moteurFroid ? rpmFroid : rpmChangement, (int)(vitesseGpsKmph + 0.5f), rapportEngage,
+           tempValide ? (int)tempEau : -99, essenceValide ? constrain((int)niveauEssence, 0, 100) : -1, autonomieKm, vBatterie,
+           gLat, gLong, tripPartiel, (long)kilometrageTotal, moteurFroid ? 1 : 0, moteurCoupe ? 1 : 0,
+           clignotantGauche ? 1 : 0, clignotantDroit ? 1 : 0, feuxActifs ? 1 : 0, pleinsPharesActifs ? 1 : 0, al);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", b);
+}
+
+const char PAGE_LIVE[] PROGMEM = R"html(<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0c0e"><title>Mini en direct</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0b0c0e;color:#f3efe4;font-family:system-ui,Roboto,Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:560px;margin:0 auto;padding:12px 14px}
+#al{display:none;background:#d3271c;color:#fff;font-weight:700;text-align:center;padding:12px;border-radius:8px;margin-bottom:10px}
+#bar{height:34px;background:#1d2025;border-radius:6px;position:relative;overflow:hidden}#fill{height:100%;width:0;background:#3fb56d;transition:width .2s linear}
+#lim{position:absolute;top:0;bottom:0;width:3px;background:#ff4a3d}
+.rp{display:flex;justify-content:space-between;color:#a9a89f;font-size:15px;margin:6px 2px}
+.big{display:flex;align-items:center;justify-content:space-between;margin:8px 0}
+#v{font-size:112px;font-weight:700;line-height:1}#g{font-size:84px;font-weight:700;line-height:1;color:#e9c987}
+.u{color:#a9a89f;font-size:15px}.ind{display:flex;gap:8px;margin:8px 0 14px}.ind span{flex:1;text-align:center;padding:8px 2px;border-radius:6px;background:#1d2025;color:#777;font-size:14px}
+.gr{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:#2a2e35}.gr div{background:#0b0c0e;padding:12px 6px}.gr b{display:block;font-size:30px}
+a{color:#a9a89f;display:inline-block;padding:14px 0}</style></head><body><main>
+<div id="al"></div><div id="bar"><div id="fill"></div><div id="lim"></div></div>
+<div class="rp"><span><b id="rpm">0</b> tr/min</span><span id="et"></span></div>
+<div class="big"><div><span id="v">0</span> <span class="u">km/h</span></div><div style="text-align:center"><div id="g">N</div><span class="u">rapport</span></div></div>
+<div class="ind"><span id="cg">Gauche</span><span id="fx">Feux</span><span id="rt">Route</span><span id="cd">Droite</span></div>
+<div class="gr"><div><span class="u">Eau</span><b id="t">--</b></div><div><span class="u">Batterie</span><b id="vb">--</b></div>
+<div><span class="u">Essence</span><b id="f">--</b></div><div><span class="u">Autonomie</span><b id="a">--</b></div>
+<div><span class="u">G lateral / accel</span><b id="gg">--</b></div><div><span class="u">Trajet</span><b id="tr">--</b></div></div>
+<a href="/">Reglages</a></main><script>
+var $=function(i){return document.getElementById(i)},ko=0;
+function on(i,v,c){var e=$(i);e.style.background=v?c:'';e.style.color=v?'#000':''}
+function u(){var c=new AbortController(),k=setTimeout(function(){c.abort()},2500);
+fetch('/live.json',{signal:c.signal}).then(function(r){return r.json()}).then(function(d){ko=0;
+var p=function(x){return Math.min(100,100*x/d.max)};$('fill').style.width=p(d.rpm)+'%';$('fill').style.background=d.rpm>=d.red?'#ff4a3d':(d.froid?'#4aa3ff':'#3fb56d');$('lim').style.left=p(d.red)+'%';
+$('rpm').textContent=d.rpm;$('et').textContent=d.off?'Moteur arrete':(d.froid?'Moteur froid : max '+d.red:'');$('v').textContent=d.v;$('g').textContent=d.g||'N';
+$('t').textContent=d.t>-99?d.t+' °C':'--';$('vb').textContent=d.vb.toFixed(1)+' V';$('f').textContent=d.f<0?'--':d.f+' %';$('a').textContent=d.a<0?'--':'~'+d.a+' km';
+$('gg').textContent=d.gl.toFixed(1)+' / '+d.ga.toFixed(1);$('tr').textContent=d.trip.toFixed(1)+' km';
+on('cg',d.cg,'#ffa733');on('cd',d.cd,'#ffa733');on('fx',d.fx,'#3fb56d');on('rt',d.rt,'#4aa3ff');$('al').textContent=d.al;$('al').style.display=d.al?'block':'none';
+}).catch(function(){if(++ko>2){$('al').textContent='Connexion perdue';$('al').style.display='block'}}).finally(function(){clearTimeout(k);setTimeout(u,250)})}
+u();</script></body></html>)html";
+
+void handleLive() { server.send_P(200, "text/html", PAGE_LIVE); }
+
+// ---- Couleurs du cadran (page /couleurs) ----
+int luminance(uint32_t c) { return (int)(((c >> 16) & 255) * 30 + ((c >> 8) & 255) * 59 + (c & 255) * 11) / 100; }
+
+void handleCouleurs() {
+  if (server.hasArg("c0")) {
+    uint32_t c[4];
+    for (int i = 0; i < 4; i++) {
+      String h = server.arg("c" + String(i));
+      h.replace("#", "");
+      c[i] = strtoul(h.c_str(), NULL, 16) & 0xFFFFFF;
+    }
+    if (abs(luminance(c[0]) - luminance(c[1])) < 70) {
+      server.send(200, "text/html", pageMessage("Couleurs trop proches", "Les chiffres seraient illisibles sur ce fond. Rien n'a ete change.", false));
+      return;
+    }
+    for (int i = 0; i < 4; i++) couleursCadran[i] = c[i];
+    sauvegarderConfigGenerale();
+    appliquerCouleurs();
+    dernierePageAffichee = -1;                       // redessine l'écran tout de suite
+  }
+  const char* noms[4] = {"Fond du cadran", "Chiffres et graduations", "Aiguille du compte-tours", "Anneau"};
+  String h = enteteWeb("Couleurs du cadran", "Page 1 du dashboard");
+  h += "<div class='card' style='text-align:center'><svg viewBox='0 0 200 200' width='220' role='img' aria-label='Apercu'><circle id='an' cx='100' cy='100' r='97'/><circle id='fo' cx='100' cy='100' r='90'/><g id='gr' stroke-width='3'></g><g id='tx' font-family='monospace' font-weight='bold' text-anchor='middle'></g><polygon id='ai' points='96,102 104,98 158,36'/></svg></div>";
+  h += "<div class='card'><h3>Themes</h3><div id='th'></div></div><form action='/couleurs' method='GET'><div class='card'><h3>Couleurs</h3>";
+  for (int i = 0; i < 4; i++) {
+    char v[8];
+    snprintf(v, sizeof(v), "#%06lX", (unsigned long)couleursCadran[i]);
+    h += "<label for='c" + String(i) + "'>" + String(noms[i]) + "</label><input type='color' id='c" + String(i) + "' name='c" + String(i) + "' value='" + String(v) + "' oninput='ap()'>";
+  }
+  h += "</div><input type='submit' class='btn btn-green' value='Appliquer'> <a href='/' class='btn btn-ghost'>Retour</a></form>";
+  h += R"js(<script>var $=function(i){return document.getElementById(i)},T={'Smiths creme':['#F1E0BC','#101010','#FF0000','#C6C3C6'],'Noir classique':['#101010','#F5F5F5','#FF3020','#C6C3C6'],'Blanc sport':['#F5F5F5','#101010','#FF0000','#404040'],'Vert anglais':['#0B3B24','#F1E0BC','#FFB020','#C8A860'],'Bleu nuit':['#0A1C3A','#E8F0FF','#FF7A20','#8FA3C0']};
+function ap(){var c=[0,1,2,3].map(function(i){return $('c'+i).value});$('fo').style.fill=c[0];$('an').style.fill=c[3];$('ai').style.fill=c[2];$('gr').style.stroke=c[1];$('tx').style.fill=c[1]}
+var g='',t='';for(var k=0;k<=8;k++){var a=(135+k*33.75)*Math.PI/180,x=Math.cos(a),y=Math.sin(a);g+='<line x1="'+(100+86*x)+'" y1="'+(100+86*y)+'" x2="'+(100+76*x)+'" y2="'+(100+76*y)+'"/>';t+='<text font-size="15" x="'+(100+63*x)+'" y="'+(105+63*y)+'">'+k+'</text>'}
+$('gr').innerHTML=g;$('tx').innerHTML=t+'<text x="100" y="150" font-size="24">90</text>';
+Object.keys(T).forEach(function(n){var b=document.createElement('button');b.type='button';b.className='btn btn-ghost';b.textContent=n;b.onclick=function(){T[n].forEach(function(v,i){$('c'+i).value=v.toLowerCase()});ap()};$('th').appendChild(b)});ap();</script></main></body></html>)js";
+  server.send(200, "text/html", h);
+}
+
+// ---- Diagnostic des entrées (page /diag) : pour vérifier le câblage sur table ----
+const uint8_t DIAG_PINS[5] = {PIN_OIL, PIN_IND_L, PIN_IND_R, PIN_LIGHTS, PIN_HIGH_BEAM};
+const char* DIAG_NOMS[5] = {"Pression d'huile basse", "Clignotant gauche", "Clignotant droit", "Feux de croisement", "Feux de route"};
+
+bool entreeActive(uint8_t n) {
+  bool bas = (digitalRead(DIAG_PINS[n]) == LOW);
+  return bas != (((entreesInversees >> n) & 1) != 0);
+}
+
+void handleDiagLive() {
+  String j = "{\"rpm\":" + String((int)rpmBrut) + ",\"imp\":" + String((unsigned long)rpmImpulsions);
+  j += ",\"in\":[";
+  for (int i = 0; i < 5; i++) j += String(i ? "," : "") + (entreeActive(i) ? "1" : "0");
+  j += "],\"fuel\":" + String((int)analogReadMilliVolts(PIN_FUEL)) + ",\"temp\":" + String((int)analogReadMilliVolts(PIN_TEMP));
+  j += ",\"vbat\":" + String(vBatterie, 2);
+  j += ",\"gps\":" + String(gpsOk ? 1 : 0) + ",\"sat\":" + String((int)gps.satellites.value());
+  j += ",\"fix\":" + String((gps.location.isValid() && gps.location.age() < 3000) ? 1 : 0);
+  j += ",\"kmh\":" + String(vitesseGpsKmph, 1);
+  j += ",\"mpu\":" + String(mpuOk ? 1 : 0) + ",\"glat\":" + String(gLat, 2) + ",\"glon\":" + String(gLong, 2) + "}";
+  server.send(200, "application/json", j);
+}
+
+void handleDiag() {
+  if (server.hasArg("save")) {
+    uint8_t m = 0;
+    for (int i = 0; i < 5; i++) if (server.hasArg("i" + String(i))) m |= (1 << i);
+    entreesInversees = m;
+    sauvegarderConfigGenerale();
+  }
+  String h = enteteWeb("Diagnostic", "Etat des entrees en direct");
+  if (modeDemo) h += "<div class='card'><b>Mode demo actif</b> : regime, vitesse, batterie et G sont simules. Desactive-le pour tester. Les entrees et les mV ci-dessous sont reels.</div>";
+  h += "<form action='/diag' method='GET'><input type='hidden' name='save' value='1'><div class='card'><h3>Entrees 12 V</h3><table><tr><th>Signal</th><th>Etat</th><th>Inverser</th></tr>";
+  for (int i = 0; i < 5; i++) {
+    h += "<tr><td>" + String(DIAG_NOMS[i]) + "<br><small>GPIO " + String((int)DIAG_PINS[i]) + "</small></td><td><b id='e" + String(i) + "'>--</b></td>";
+    h += "<td><input type='checkbox' name='i" + String(i) + "'" + String(((entreesInversees >> i) & 1) ? " checked" : "") + "></td></tr>";
+  }
+  h += "</table><p class='note'>Actionne chaque commande : l'etat doit passer a ACTIF. Si c'est l'inverse, coche Inverser. Huile : ACTIF contact mis moteur arrete, eteint moteur tournant.</p>";
+  h += "<input type='submit' value='Enregistrer'></div></form>";
+  h += "<div class='card'><h3>Mesures</h3><table>";
+  h += "<tr><td>Regime</td><td><b id='rpm'></b> tr/min</td></tr><tr><td>Impulsions recues</td><td id='imp'></td></tr>";
+  h += "<tr><td>Essence</td><td><span id='fuel'></span> mV</td></tr><tr><td>Temperature</td><td><span id='temp'></span> mV</td></tr>";
+  h += "<tr><td>Batterie</td><td><span id='vbat'></span> V</td></tr><tr><td>GPS</td><td id='g'></td></tr>";
+  h += "<tr><td>Accelerometre</td><td id='m'></td></tr></table><a href='/' class='btn btn-ghost'>Retour</a></div>";
+  h += "<script>function $(i){return document.getElementById(i)}function u(){fetch('/diag_live').then(r=>r.json()).then(d=>{";
+  h += "d.in.forEach((v,i)=>{$('e'+i).textContent=v?'ACTIF':'eteint';$('e'+i).style.color=v?'#2fb36a':'#98a1b0'});";
+  h += "['rpm','imp','fuel','temp','vbat'].forEach(k=>$(k).textContent=d[k]);";
+  h += "$('g').textContent=d.gps?(d.fix?'position OK, ':'recherche, ')+d.sat+' satellites, '+d.kmh+' km/h':'aucune donnee';";
+  h += "$('m').textContent=d.mpu?'lateral '+d.glat+' G, longitudinal '+d.glon+' G':'non detecte';}).catch(()=>{})}setInterval(u,700);u();</script></main></body></html>";
+  server.send(200, "text/html", h);
 }
 
 void handleLocate() {
@@ -746,11 +1267,11 @@ void handleUpdateUpload() {
 void handleUpdateDone() {
   server.sendHeader("Connection", "close");
   if (otaAutorise) {
-    server.send(200, "text/html", "<h2>Mise a jour reussie, redemarrage...</h2>");
+    server.send(200, "text/html", pageMessage("Mise a jour reussie", "Redemarrage en cours, reconnecte-toi au Wi-Fi dans quelques secondes."));
     delay(800);
     ESP.restart();
   } else {
-    server.send(200, "text/html", "<h2>Echec : voiture en mouvement ou fichier invalide.</h2><a href='/'>Retour</a>");
+    server.send(200, "text/html", pageMessage("Echec de la mise a jour", "Voiture en mouvement ou fichier invalide.", false));
     delay(300);
     dernierePageAffichee = -1;     // redessine la page
   }
@@ -759,10 +1280,21 @@ void handleUpdateDone() {
 void demarrerWiFiAP() {
   WiFi.softAP(ssidAP, passwordAP);
   wifiApActif = true;
+  static bool routesPretes = false;
+  if (routesPretes) { server.begin(); return; }     // les routes ne sont déclarées qu'une fois
+  routesPretes = true;
   server.on("/", handleRoot);
+  server.on("/live", handleLive);
+  server.on("/live.json", handleLiveJson);
+  server.on("/couleurs", handleCouleurs);
+  server.on("/diag", handleDiag);
+  server.on("/diag_live", handleDiagLive);
   server.on("/save", handleSave);
   server.on("/locate", handleLocate);
   server.on("/calibrate", handleCalibrate);
+  server.on("/gyroaxes", handleGyroAxes);
+  server.on("/calib", handleCalib);
+  server.on("/calib_live", handleCalibLive);
   server.on("/trips", handleTrips);
   server.on("/trips_clear", handleTripsClear);
   server.on("/service", handleService);
@@ -772,6 +1304,7 @@ void demarrerWiFiAP() {
 }
 
 void arreterWiFiAP() {
+  server.stop();
   WiFi.softAPdisconnect(true);
   wifiApActif = false;
 }
@@ -782,12 +1315,12 @@ void arreterWiFiAP() {
 #define DEG2RAD_F 0.0174533f
 
 #define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
-const uint16_t COUL_CADRAN = RGB565(241, 224, 188);  // fond des cadrans : crème Smiths (teinte mesurée sur la photo)
-const uint16_t COUL_ENCRE  = 0x1082;  // chiffres, graduations et aiguilles (sombre, sur fond magnolia)
-const uint16_t COUL_GRIS   = 0x5AEB;  // petits libellés
-const uint16_t COUL_BRUN   = 0x8200;  // trip
+uint16_t COUL_CADRAN = RGB565(241, 224, 188);  // fond des cadrans : crème Smiths par défaut (réglable)
+uint16_t COUL_ENCRE  = 0x1082;  // chiffres, graduations et aiguilles (sombre, sur fond magnolia)
+uint16_t COUL_GRIS   = 0x5AEB;  // petits libellés
+uint16_t COUL_BRUN   = 0x8200;  // trip
 const uint16_t COUL_RADAR  = 0x1082;  // fond du G-meter (page 2)
-const uint16_t COUL_CHROME = 0xC618;  // anneau chromé
+uint16_t COUL_CHROME = 0xC618;  // anneau chromé
 const uint16_t COUL_OMBRE  = 0x7BEF;  // ombre de l'anneau / traits discrets
 const uint16_t COUL_ORANGE = 0xFD20;
 const uint16_t COUL_PANEL  = 0x2104;  // gris foncé des panneaux
@@ -821,7 +1354,29 @@ Aiguille aigCentre  = {240, 160, 98, 3, -999.0f, TFT_RED};   // compte-tours cen
 Aiguille aigFuel    = { 58,  58, 33, 2, -999.0f, COUL_ENCRE};  // jauge essence
 Aiguille aigTemp    = { 58, 262, 33, 2, -999.0f, COUL_ENCRE};
 
+uint16_t vers565(uint32_t c) { return RGB565((c >> 16) & 255, (c >> 8) & 255, c & 255); }
+
+uint16_t melange565(uint32_t a, uint32_t b, int pctB) {
+  int r = ((int)((a >> 16) & 255) * (100 - pctB) + (int)((b >> 16) & 255) * pctB) / 100;
+  int g = ((int)((a >> 8) & 255) * (100 - pctB) + (int)((b >> 8) & 255) * pctB) / 100;
+  int bl = ((int)(a & 255) * (100 - pctB) + (int)(b & 255) * pctB) / 100;
+  return RGB565(r, g, bl);
+}
+
+// Transforme les 4 couleurs choisies en couleurs d'écran
+void appliquerCouleurs() {
+  COUL_CADRAN = vers565(couleursCadran[0]);
+  COUL_ENCRE  = vers565(couleursCadran[1]);
+  COUL_CHROME = vers565(couleursCadran[3]);
+  COUL_GRIS   = melange565(couleursCadran[1], couleursCadran[0], 33);   // petits libellés
+  COUL_BRUN   = melange565(couleursCadran[1], couleursCadran[0], 20);   // trip
+  aigCentre.couleur = vers565(couleursCadran[2]);
+  aigFuel.couleur = COUL_ENCRE;
+  aigTemp.couleur = COUL_ENCRE;
+}
+
 // Caches pour ne redessiner que ce qui change
+int p1Badge = -99;
 int p1Gear = -99, p1Odo = -1, p1Trip = -1, p1Fuel = -1, p1Lamps = -1, p1Vit = -1, p1Vbat = -1;
 int p1Eau = -999, p1Horloge = -1, p1Moteur = -1, p1Service = -1;
 float vitAffichee = 0.0f;
@@ -898,13 +1453,14 @@ void surcoucheCentre() {
   snprintf(buf, sizeof(buf), "%d", (int)(vitesseGpsKmph + 0.5f));
   texte(buf, cx, cy - 4, MC_DATUM, 5, COUL_ENCRE, COUL_CADRAN, 96);
   texte("km/h", cx, cy + 26, MC_DATUM, 2, COUL_GRIS, COUL_CADRAN);
+  texte("x1000 tr/min", cx, cy - 86, MC_DATUM, 1, COUL_GRIS, COUL_CADRAN);   // effacé par le passage de l'aiguille
 
   snprintf(buf, sizeof(buf), "TRIP %.1f", tripPartiel);
   texte(buf, cx, cy + 46, MC_DATUM, 1, COUL_BRUN, COUL_CADRAN, 70);
 
   // Tension de batterie (rouge si hors de 11,8 - 15,0 V)
   snprintf(buf, sizeof(buf), "%.1fV", vBatterie);
-  bool vbOk = (vBatterie >= 11.8f && vBatterie <= 15.0f);
+  bool vbOk = (vBatterie >= 11.8f && vBatterie <= 15.0f && !defautCharge);
   texte(buf, cx, cy - 62, MC_DATUM, 2, vbOk ? COUL_ENCRE : TFT_RED, COUL_CADRAN, 80);
 
   // Voyant « moteur arrêté » (au-dessus de la vitesse)
@@ -957,8 +1513,9 @@ void surcoucheMiniFuel() {
     texte(lab[k], cx + (int)(27 * cosf(ang)), cy + (int)(27 * sinf(ang)), MC_DATUM, 1, COUL_ENCRE, COUL_CADRAN);
   }
   char b[16];
-  snprintf(b, sizeof(b), "%d%%", constrain((int)niveauEssence, 0, 100));
-  texte(b, cx, cy + 18, MC_DATUM, 2, (niveauEssence < 15.0f) ? TFT_RED : COUL_ENCRE, COUL_CADRAN, 50);
+  if (essenceValide) snprintf(b, sizeof(b), "%d%%", constrain((int)niveauEssence, 0, 100));
+  else snprintf(b, sizeof(b), "--");
+  texte(b, cx, cy + 18, MC_DATUM, 2, (essenceValide && niveauEssence < 15.0f) ? TFT_RED : COUL_ENCRE, COUL_CADRAN, 50);
   dessinerMoyeu(cx, cy, 5);
 }
 
@@ -1001,7 +1558,8 @@ void surcoucheMiniTemp() {
     texte(lab[k], cx + (int)(27 * cosf(ang)), cy + (int)(27 * sinf(ang)), MC_DATUM, 1, COUL_ENCRE, COUL_CADRAN);
   }
   char b[8];
-  snprintf(b, sizeof(b), "%d", (int)tempEau);
+  if (tempValide) snprintf(b, sizeof(b), "%d", (int)tempEau);
+  else snprintf(b, sizeof(b), "--");
   texte(b, cx, cy + 18, MC_DATUM, 2, COUL_ENCRE, COUL_CADRAN, 40);
   dessinerMoyeu(cx, cy, 5);
 }
@@ -1071,7 +1629,7 @@ void dessinerFondPage1() {
   aigFuel.angle = -999.0f;
   aigTemp.angle = -999.0f;
   p1Gear = -99; p1Odo = -1; p1Trip = -1; p1Fuel = -1; p1Lamps = -1; p1Vit = -1; p1Vbat = -1;
-  p1Eau = -999; p1Horloge = -1; p1Moteur = -1; p1Service = -1;
+  p1Eau = -999; p1Horloge = -1; p1Moteur = -1; p1Service = -1; p1Badge = -99;
 }
 
 // ==========================================
@@ -1090,7 +1648,7 @@ const int RADAR_Y = 204;
 const int RADAR_R = 46;
 
 int p2Px = 0, p2Bandes = 0, p2Rpm = -1, p2Vit = -1, p2Trip = -1, p2Odo = -1;
-int p2Eau = -999, p2Huile = -1, p2Fuel = -1, p2Lat = -9999, p2Acc = -9999, p2Vbat = -1, p2Moteur = -1, p2Service = -1;
+int p2Eau = -999, p2Huile = -1, p2Fuel = -1, p2Lat = -9999, p2Acc = -9999, p2Vbat = -1, p2Moteur = -1, p2Service = -1, p2Froid = -1, p2Auto = -99;
 
 uint16_t couleurBarre(int i) {
   float f = (float)i / (float)(BARRE_PX - 1);
@@ -1244,7 +1802,7 @@ void dessinerFondPage2() {
   tft.drawRect(350, 262, 112, 12, TFT_WHITE);
 
   p2Px = 0; p2Bandes = 0; p2Rpm = -1; p2Vit = -1; p2Trip = -1; p2Odo = -1;
-  p2Eau = -999; p2Huile = -1; p2Fuel = -1; p2Lat = -9999; p2Acc = -9999; p2Vbat = -1; p2Moteur = -1; p2Service = -1;
+  p2Eau = -999; p2Huile = -1; p2Fuel = -1; p2Lat = -9999; p2Acc = -9999; p2Vbat = -1; p2Moteur = -1; p2Service = -1; p2Froid = -1; p2Auto = -99;
   ancienCursorGx = -1;
   ancienCursorGy = -1;
 }
@@ -1307,7 +1865,7 @@ void actualiserPage1() {
   }
 
   // ----- Jauge d'essence (haut gauche) -----
-  int fuelI = constrain((int)niveauEssence, 0, 100);
+  int fuelI = essenceValide ? constrain((int)niveauEssence, 0, 100) : -5;
   bool fBouge = deplacerAiguille(aigFuel, 210.0f + (fuelI / 100.0f) * 120.0f);
   if (fBouge || fuelI != p1Fuel) {
     surcoucheMiniFuel();
@@ -1323,7 +1881,7 @@ void actualiserPage1() {
   // ----- Température d'eau (40 -> 120 °C) -----
   float fT = constrain((tempEau - 40.0f) / 80.0f, 0.0f, 1.0f);
   bool tBouge = deplacerAiguille(aigTemp, 210.0f + fT * 120.0f);
-  int eauI = (int)tempEau;
+  int eauI = tempValide ? (int)tempEau : -500;
   if (tBouge || eauI != p1Eau) {
     surcoucheMiniTemp();
     p1Eau = eauI;
@@ -1339,6 +1897,26 @@ void actualiserPage1() {
       texte("SERVICE", 48, 160, MC_DATUM, 2, (svc == 2) ? TFT_WHITE : TFT_BLACK, c);
     } else {
       tft.fillRect(4, 144, 88, 32, TFT_BLACK);
+    }
+  }
+
+  // ----- Entre les deux petits cadrans de droite : CHARGE, sinon FROID, sinon autonomie -----
+  // (masqué pendant un message plein écran, qui passe par-dessus)
+  int badge = (alerteHuileActive || alerteTempActive || alerteChargeActive) ? -9 : defautCharge ? -3 : (moteurFroid ? -2 : autonomieKm);
+  if (badge != p1Badge) {
+    p1Badge = badge;
+    tft.fillRect(392, 142, 88, 36, TFT_BLACK);
+    if (badge == -3) {
+      tft.fillRoundRect(392, 144, 84, 32, 6, TFT_RED);
+      texte("CHARGE", 434, 160, MC_DATUM, 2, TFT_WHITE, TFT_RED);
+    } else if (badge == -2) {
+      tft.fillRoundRect(392, 144, 84, 32, 6, COUL_BLEU);
+      texte("FROID", 434, 160, MC_DATUM, 2, TFT_WHITE, COUL_BLEU);
+    } else if (badge >= 0) {
+      char ba[12];
+      snprintf(ba, sizeof(ba), "%d km", badge);
+      texte("AUTONOMIE", 434, 148, MC_DATUM, 1, TFT_LIGHTGREY, TFT_BLACK);
+      texte(ba, 434, 166, MC_DATUM, 2, (badge < 50) ? COUL_ORANGE : TFT_WHITE, TFT_BLACK);
     }
   }
 
@@ -1385,7 +1963,7 @@ void actualiserPage2() {
 
   // ----- Rapport engagé : gros chiffre, clignote en rouge quand il faut passer la vitesse -----
   bool changerRapport = (rapportEngage >= 1 && rapportEngage < NB_RAPPORTS &&
-                         (int)rpmBrut >= rpmChangement);
+                         (int)rpmBrut >= (moteurFroid ? std::min(rpmFroid, rpmChangement) : rpmChangement));
   int etatRapport = 0;                                   // 0 = fixe, 1 = clignote allumé, 2 = clignote éteint
   if (changerRapport) etatRapport = (((millis() / 200) % 2) == 0) ? 1 : 2;
   int cleRapport = rapportEngage * 10 + etatRapport;
@@ -1406,22 +1984,31 @@ void actualiserPage2() {
   }
 
   // ----- Essence : jauge verticale (centre) + barre et pourcentage (moteur) -----
-  int fuelI = constrain((int)niveauEssence, 0, 100);
+  int fuelI = essenceValide ? constrain((int)niveauEssence, 0, 100) : -5;
   if (fuelI != p2Fuel) {
     uint16_t cf = (fuelI < 15) ? TFT_RED : TFT_GREEN;
-    int w = 110 * fuelI / 100;
+    int w = (fuelI > 0) ? 110 * fuelI / 100 : 0;
     tft.fillRect(351, 263, w, 10, cf);
     tft.fillRect(351 + w, 263, 110 - w, 10, TFT_BLACK);
-    snprintf(b, sizeof(b), "%d%%", fuelI);
+    if (fuelI >= 0) snprintf(b, sizeof(b), "%d%%", fuelI);
+    else snprintf(b, sizeof(b), "--");
     texte(b, 466, 284, TR_DATUM, 2, TFT_WHITE, TFT_BLACK, 50);
     p2Fuel = fuelI;
+  }
+
+  // ----- Autonomie estimée (au-dessus de la barre d'essence) -----
+  if (autonomieKm != p2Auto) {
+    if (autonomieKm >= 0) snprintf(b, sizeof(b), "%dkm", autonomieKm);
+    else snprintf(b, sizeof(b), " ");
+    texte(b, 464, 242, TR_DATUM, 2, (autonomieKm < 50) ? COUL_ORANGE : TFT_WHITE, TFT_BLACK, 68);
+    p2Auto = autonomieKm;
   }
 
   // ----- Tension de batterie (à gauche du pourcentage d'essence) -----
   int vbI = (int)(vBatterie * 10.0f);
   if (vbI != p2Vbat) {
     snprintf(b, sizeof(b), "%.1fV", vBatterie);
-    bool vbOk = (vBatterie >= 11.8f && vBatterie <= 15.0f);
+    bool vbOk = (vBatterie >= 11.8f && vBatterie <= 15.0f && !defautCharge);
     texte(b, 350, 284, ML_DATUM, 2, vbOk ? TFT_WHITE : TFT_RED, TFT_BLACK, 60);
     p2Vbat = vbI;
   }
@@ -1454,11 +2041,18 @@ void actualiserPage2() {
   }
 
   // ----- Moteur : eau / huile -----
-  int eauI = (int)tempEau;
-  if (eauI != p2Eau) {
-    snprintf(b, sizeof(b), "%d C", eauI);
-    texte(b, 464, 186, TR_DATUM, 3, (eauI > 100) ? TFT_RED : TFT_WHITE, TFT_BLACK, 100);
+  int eauI = tempValide ? (int)tempEau : -500;
+  int froidI = moteurFroid ? 1 : 0;
+  if (eauI != p2Eau || froidI != p2Froid) {
+    if (tempValide) snprintf(b, sizeof(b), "%d C", eauI);
+    else snprintf(b, sizeof(b), "-- C");
+    texte(b, 464, 186, TR_DATUM, 3, (eauI > seuilSurchauffe) ? TFT_RED : (moteurFroid ? TFT_CYAN : TFT_WHITE), TFT_BLACK, 92);
+    if (froidI != p2Froid) {
+      tft.fillRect(350, 192, 32, 12, TFT_BLACK);
+    }
+    texte(moteurFroid ? "FROID" : "EAU", 350, 198, ML_DATUM, 1, moteurFroid ? TFT_CYAN : TFT_LIGHTGREY, TFT_BLACK);
     p2Eau = eauI;
+    p2Froid = froidI;
   }
   int huileI = etatAlerteHuile ? 1 : 0;
   if (huileI != p2Huile) {
@@ -1639,10 +2233,16 @@ void actualiserPage4() {
 // GESTION LEDS
 // ==========================================
 void gererBandeauLEDs() {
-  FastLED.clear();
+  static unsigned long dernier = 0;
+  if (millis() - dernier < 20) return;                // 50 images/s suffisent
+  dernier = millis();
+  effacerLeds();
   FastLED.setBrightness(modeNuit ? (uint8_t)((luminositeLeds * lumNuit) / 255) : luminositeLeds);
 
-  bool seuilMaxAtteint = (rpmBrut >= seuilRpmMax);
+  // Moteur froid : même progression, mais avancée pour que tout clignote à rpmFroid
+  int rpmLed = (int)rpmBrut;
+  if (moteurFroid && rpmFroid < seuilRpmMax) rpmLed = std::max(rpmLed, seuilRpmMax - (rpmFroid - (int)rpmBrut) * 3);
+  bool seuilMaxAtteint = (rpmLed >= seuilRpmMax);
   bool phaseRapide = (millis() / 150) % 2 == 0;     // alertes
   bool phaseCligno = (millis() / 250) % 2 == 0;     // clignotants
 
@@ -1652,12 +2252,12 @@ void gererBandeauLEDs() {
 
     // Shift light (rôles 0, 1, 2) : au RPM max, TOUTES ces LEDs clignotent
     if (role <= 2) {
-      if (rpmBrut >= rpmMinShift) {
+      if (rpmLed >= rpmMinShift) {
         if (seuilMaxAtteint) {
           if (phaseRapide) leds[i] = col;
-        } else if ((role == 0 && rpmBrut >= rpmSeuilVert) ||
-                   (role == 1 && rpmBrut >= rpmSeuilRouge) ||
-                   (role == 2 && rpmBrut >= rpmSeuilBleu)) {
+        } else if ((role == 0 && rpmLed >= rpmSeuilVert) ||
+                   (role == 1 && rpmLed >= rpmSeuilRouge) ||
+                   (role == 2 && rpmLed >= rpmSeuilBleu)) {
           leds[i] = col;
         }
       }
@@ -1669,13 +2269,17 @@ void gererBandeauLEDs() {
     switch (role) {
       case 3:  actif = clignotantGauche; break;
       case 4:  actif = clignotantDroit; break;
-      case 5:  actif = (tempEau > seuilSurchauffe); break;
+      case 5:  actif = (tempValide && tempEau > seuilSurchauffe); break;
       case 6:  actif = etatAlerteHuile; break;
       case 7:  actif = wifiApActif; break;
       case 8:  actif = feuxActifs; break;               // feux de croisement
-      case 9:  actif = (niveauEssence < 15.0f); break;
+      case 9:  actif = (essenceValide && niveauEssence < 15.0f); break;
       case 11: actif = pleinsPharesActifs; break;       // feux de route
       default: break;
+    }
+    if (alerteHuileActive) {                          // pression d'huile perdue : tous les voyants en rouge clignotant
+      if (phaseRapide) leds[i] = CRGB(255, 0, 0);
+      continue;
     }
     if (!actif) continue;
     bool phase = (role == 3 || role == 4) ? phaseCligno : phaseRapide;
@@ -1685,13 +2289,13 @@ void gererBandeauLEDs() {
   // Repérage depuis l'interface Web : seule la LED choisie clignote
   if (ledRepere >= 0) {
     if (millis() < ledRepereFin) {
-      FastLED.clear();
+      effacerLeds();
       if ((millis() / 120) % 2 == 0) leds[ledRepere] = ledRepereCouleur;
     } else {
       ledRepere = -1;
     }
   }
-  FastLED.show();
+  envoyerLeds();
 }
 
 // ==========================================
@@ -2343,7 +2947,7 @@ void animationDemarrage() {
     }
 
     // Bandeau de LEDs : comète blanche pendant l'arrivée, puis remplissage depuis les extrémités
-    FastLED.clear();
+    effacerLeds();
     FastLED.setBrightness(luminositeLeds);
     if (t < DUREE_ROUTE) {
       int pos = (int)(p * (NUM_LEDS + 4));
@@ -2359,12 +2963,12 @@ void animationDemarrage() {
         leds[NUM_LEDS - 1 - k] = couleurLeds[NUM_LEDS - 1 - k];
       }
     }
-    FastLED.show();
+    envoyerLeds();
   }
 
   if (spriteOk) voiture.deleteSprite();
-  FastLED.clear();
-  FastLED.show();
+  effacerLeds();
+  envoyerLeds();
   tft.fillScreen(TFT_BLACK);
 }
 #endif
@@ -2430,7 +3034,7 @@ void demarrerTrajet() {
   trajetDernierSaveMs = trajetDebutMs;
   trajetDistKm = 0.0;
   trajetVmax = 0.0f;
-  trajetEauMax = tempEau;
+  trajetEauMax = tempValide ? tempEau : 0.0f;
   trajetEssenceDebut = niveauEssence;
   if (gps.date.isValid() && gps.date.year() >= 2024)
     snprintf(trajetDate, sizeof(trajetDate), "%04d-%02d-%02d", gps.date.year(), gps.date.month(), gps.date.day());
@@ -2459,17 +3063,19 @@ void terminerTrajet() {
 void gererJournalTrajet() {
   static unsigned long dernier = 0;
   unsigned long maintenant = millis();
-  if (maintenant - dernier < 1000) return;
+  unsigned long dt = maintenant - dernier;
+  if (dt < 1000) return;
   dernier = maintenant;
+  if (dt > 5000) dt = 5000;
 
   float v = vitesseGpsKmph;
   if (!trajetEnCours) {
     if (v > 5.0f) demarrerTrajet();
     return;
   }
-  trajetDistKm += v / 3600.0f;
+  if (v > 2.0f) trajetDistKm += v * (dt / 3600000.0);
   if (v > trajetVmax) trajetVmax = v;
-  if (tempEau > trajetEauMax) trajetEauMax = tempEau;
+  if (tempValide && tempEau > trajetEauMax) trajetEauMax = tempEau;
   if (v > 3.0f) trajetDernierMouvementMs = maintenant;
 
   if (maintenant - trajetDernierSaveMs >= 30000) sauvegarderTrajetEnCours();
@@ -2485,7 +3091,7 @@ void gererLuminosite() {
   if (millis() - dernier < 100) return;
   dernier = millis();
 
-  modeNuit = lumAuto && (feuxActifs || pleinsPharesActifs);
+  modeNuit = (lumAuto && (feuxActifs || pleinsPharesActifs)) || (lumSoleil && soleilCouche);
   int cible = modeNuit ? lumNuit : lumJour;
   if (lumCourante < cible) { lumCourante += 10; if (lumCourante > cible) lumCourante = cible; }
   else if (lumCourante > cible) { lumCourante -= 10; if (lumCourante < cible) lumCourante = cible; }
@@ -2502,37 +3108,70 @@ void gererLuminosite() {
 void gererPerformance() {
   float v = vitesseGpsKmph;
 
-  if (v > vitesseMaxRecord && (gpsOk || modeDemo)) { vitesseMaxRecord = v; recordsModifies = true; }
+  if (v > vitesseMaxRecord && v < 220.0f && (gpsOk || modeDemo)) { vitesseMaxRecord = v; recordsModifies = true; }
   if (v > 5.0f) {                                   // les G à l'arrêt ou presque sont du bruit
     if (fabsf(gLat) < 2.5f && fabsf(gLat) > gLatMax) { gLatMax = fabsf(gLat); recordsModifies = true; }
     if (gLong < 2.5f && gLong > gAccMax)             { gAccMax = gLong;       recordsModifies = true; }
     if (gLong > -2.5f && -gLong > gFreinMax)         { gFreinMax = -gLong;    recordsModifies = true; }
   }
 
-  switch (chronoEtat) {
-    case CH_ATTENTE:
-      if (v < 1.5f) chronoEtat = CH_PRET;
-      break;
-    case CH_PRET:
-      if (v >= 3.0f) { chronoEtat = CH_COURS; chronoDebutMs = millis(); chronoDuree = 0.0f; chronoRecord = false; }
-      break;
-    case CH_COURS:
-      if (v >= 100.0f) {
-        chronoDuree = (millis() - chronoDebutMs) / 1000.0f;
-        chronoEtat = CH_FINI;
-        if (meilleur0100 <= 0.0f || chronoDuree < meilleur0100) {
-          meilleur0100 = chronoDuree;
-          chronoRecord = true;
-          recordsModifies = true;
+  // Le GPS ne donne qu'une vitesse par seconde : le départ et le passage à 100 sont interpolés entre deux mesures.
+  static float vPrec = 0.0f;
+  static unsigned long tPrec = 0;
+  static bool departAffine = false;
+  static unsigned long departMin = 0;
+  if (nouvelleVitesse || modeDemo) {
+    unsigned long t = millis();
+    switch (chronoEtat) {
+      case CH_ATTENTE:
+        if (v < 1.5f) chronoEtat = CH_PRET;
+        break;
+      case CH_PRET:
+        if (v >= 3.0f) {
+          chronoEtat = CH_COURS;
+          chronoDebutMs = t;
+          chronoDuree = 0.0f;
+          chronoRecord = false;
+          departAffine = false;
+          if (departMin == 0) departMin = t;
+        } else if (v < 1.5f) {
+          departMin = t;                              // dernière mesure à l'arrêt : le départ vient après
         }
-      } else if (v < 1.5f) {                        // arrêt avant 100 : abandon
-        chronoEtat = CH_PRET;
-        chronoDuree = 0.0f;
-      }
-      break;
-    case CH_FINI:
-      if (v < 1.5f) chronoEtat = CH_PRET;
-      break;
+        break;
+      case CH_COURS:
+        if (!departAffine && v > vPrec + 0.05f && t > tPrec && tPrec >= departMin) {
+          // on prolonge la pente d'accélération jusqu'à 0 km/h
+          float recul = vPrec * (float)(t - tPrec) / (v - vPrec);
+          unsigned long depart = tPrec - (unsigned long)constrain(recul, 0.0f, (float)(tPrec - departMin));
+          chronoDebutMs = depart;
+          departAffine = true;
+        }
+        if (v >= 100.0f) {
+          float part = (v > vPrec) ? (100.0f - vPrec) / (v - vPrec) : 1.0f;
+          unsigned long passage = tPrec + (unsigned long)(constrain(part, 0.0f, 1.0f) * (float)(t - tPrec));
+          chronoDuree = (passage - chronoDebutMs) / 1000.0f;
+          chronoEtat = CH_FINI;
+          if (meilleur0100 <= 0.0f || chronoDuree < meilleur0100) {
+            meilleur0100 = chronoDuree;
+            chronoRecord = true;
+            recordsModifies = true;
+          }
+        } else if (v < 1.5f) {                        // arrêt avant 100 : abandon
+          chronoEtat = CH_PRET;
+          chronoDuree = 0.0f;
+        }
+        break;
+      case CH_FINI:
+        if (v < 1.5f) chronoEtat = CH_PRET;
+        break;
+    }
+    vPrec = v;
+    tPrec = t;
+  }
+  // Signal GPS perdu pendant un chrono : résultat faux, on annule
+  if (!modeDemo && chronoEtat == CH_COURS && millis() - derniereVitesseMs > 2500) {
+    chronoEtat = CH_ATTENTE;
+    chronoDuree = 0.0f;
   }
 
   // Enregistrement en flash à l'arrêt (jamais en roulant, jamais plus d'une fois toutes les 10 s)
@@ -2567,9 +3206,8 @@ void afficherRappelEntretien() {
 // ==========================================
 // ALERTE SURCHAUFFE MOTEUR (plein écran, clignotante)
 // ==========================================
-void afficherAlerteSurchauffe() {
+void afficherAlerte(const char* msg) {
   // Texte rouge par-dessus la page (fond transparent, ombre noire pour rester lisible)
-  const char* msg = "SURCHAUFFE MOTEUR";
   tft.setTextDatum(MC_DATUM);
   tft.setTextSize(4);
   tft.setTextColor(TFT_BLACK);
@@ -2613,7 +3251,7 @@ void setup() {
     entretienKmDernier = kilometrageTotal;
     sauvegarderConfigGenerale();
   }
-  FastLED.addLeds<WS2812B, PIN_LED_DATA, GRB>(leds, NUM_LEDS);
+  FastLED.addLeds<WS2812B, PIN_LED_DATA, GRB>(ledsSortie, NUM_LEDS);
   FastLED.setBrightness(luminositeLeds);
 
 
@@ -2677,8 +3315,8 @@ void simulerDemo() {
   }
   rapportEngage = rapport;
 
-  // Température d'eau : monte lentement, dépasse 100 °C en fin de cycle (test alerte)
-  tempEau = 75.0f + 33.0f * (0.5f + 0.5f * sinf(t * 2.0f * PI / CYCLE - 1.2f));
+  // Température d'eau : part à froid (45 °C), dépasse 100 °C en fin de cycle (test alerte)
+  tempEau = 45.0f + 63.0f * (0.5f + 0.5f * sinf(t * 2.0f * PI / CYCLE - 1.2f));
 
   // Essence : descend de 100 % à 10 % en 3 cycles puis repart
   float cyc = fmodf(ms / 1000.0f, CYCLE * 3.0f) / (CYCLE * 3.0f);
@@ -2749,6 +3387,171 @@ void calculerRapportEngage() {
 }
 
 // ==========================================
+// CAPTEURS
+// ==========================================
+bool calibrationFaite(const float* mv) {           // les valeurs d'usine ne correspondent à aucune vraie sonde
+  return !(mv[0] == 0.0f && mv[1] == 1650.0f && mv[2] == 3300.0f);
+}
+
+void lireCapteurs() {
+  static unsigned long dernier = 0;
+  static bool premiere = true;
+  unsigned long maintenant = millis();
+  if (!premiere && maintenant - dernier < 50) return;
+  float dt = premiere ? 0.05f : (maintenant - dernier) / 1000.0f;
+  dernier = maintenant;
+
+  float mvT = (float)analogReadMilliVolts(PIN_TEMP);
+  float mvF = (float)analogReadMilliVolts(PIN_FUEL);
+  float vLue = (analogReadMilliVolts(PIN_VBAT) / 1000.0f) * vbatFacteur;
+
+  // Fil coupé ou en court-circuit : tension collée au 3,3 V ou à la masse
+  bool tOk = calibrationFaite(tempMv) && mvT > 20.0f && mvT < 3100.0f;
+  bool fOk = calibrationFaite(fuelMv) && mvF < 3100.0f;
+
+  float tInst = interpoler3(mvT, tempMv, tempDeg);
+  float fInst = interpoler3(mvF, fuelMv, fuelPct);
+  if (!tempValide || modeDemo) tempEau = tInst;
+  else tempEau += (tInst - tempEau) * constrain(dt / 1.0f, 0.0f, 1.0f);
+
+  // Essence : très amortie en roulant (le carburant bouge dans le réservoir), plus vive à l'arrêt
+  float tau = (vitesseGpsKmph > 3.0f) ? 20.0f : 3.0f;
+  if (!essenceValide || modeDemo) niveauEssence = fInst;
+  else niveauEssence += (fInst - niveauEssence) * constrain(dt / tau, 0.0f, 1.0f);
+
+  if (premiere || modeDemo) vBatterie = vLue;
+  else vBatterie += (vLue - vBatterie) * constrain(dt / 0.5f, 0.0f, 1.0f);
+
+  tempValide = tOk;
+  essenceValide = fOk;
+  premiere = false;
+}
+
+void lireAccelerometre() {
+  static unsigned long dernier = 0;
+  if (!mpuOk || millis() - dernier < 20) return;
+  dernier = millis();
+  sensors_event_t a, g, t;
+  if (!mpu.getEvent(&a, &g, &t)) return;
+  float ax = (a.acceleration.x - offsetX) / 9.80665f;
+  float ay = (a.acceleration.y - offsetY) / 9.80665f;
+  if (gyroEchange) { float tmp = ax; ax = ay; ay = tmp; }
+  if (gyroInvLat) ax = -ax;
+  if (gyroInvLong) ay = -ay;
+  gLat  += (ax - gLat) * 0.15f;                    // lissage ~0,12 s : les bosses ne font plus de faux records
+  gLong += (ay - gLong) * 0.15f;
+}
+
+// Pression d'huile basse alors que le moteur tourne depuis plus de 3 s : alerte plein écran
+void gererAlerteHuile() {
+  static unsigned long tourneDepuis = 0, basseDepuis = 0;
+  unsigned long m = millis();
+  if (modeDemo || rpmBrut < 500) tourneDepuis = m;
+  if (!etatAlerteHuile) basseDepuis = m;
+  bool defaut = (m - tourneDepuis > 3000) && (m - basseDepuis > 1000);
+  if (defaut && !alerteHuileActive && !alerteHuileAcquittee) alerteHuileActive = true;
+  if (!defaut) {
+    alerteHuileAcquittee = false;
+    if (alerteHuileActive) { alerteHuileActive = false; dernierePageAffichee = -1; }
+  }
+}
+
+// ==========================================
+// MOTEUR FROID, CHARGE, AUTONOMIE, COUCHER DU SOLEIL
+// ==========================================
+void gererMoteurFroid() {
+  if (seuilFroid <= 0 || !tempValide || moteurCoupe) { moteurFroid = false; return; }
+  if (tempEau < seuilFroid) moteurFroid = true;
+  else if (tempEau > seuilFroid + 3) moteurFroid = false;      // écart pour ne pas clignoter autour du seuil
+}
+
+// L'alternateur charge peu au ralenti : on ne compte que le temps au-dessus de 1200 tr/min.
+void gererCharge() {
+  static unsigned long dernier = 0;
+  static float duree = 0.0f;
+  unsigned long m = millis();
+  if (m - dernier < 200) return;
+  float dt = (m - dernier) / 1000.0f;
+  dernier = m;
+  if (dt > 1.0f) dt = 1.0f;
+
+  bool possible = !modeDemo && seuilCharge > 0.0f && !moteurCoupe && vBatterie > 6.0f;   // sous 6 V : fil de mesure débranché
+  if (!possible || vBatterie >= seuilCharge + 0.2f) {
+    duree = 0.0f;
+    if (alerteChargeActive) dernierePageAffichee = -1;
+    alerteChargeActive = false;
+    if (defautCharge) { p1Vbat = -1; p2Vbat = -1; }
+    defautCharge = false;
+    return;
+  }
+  if (vBatterie < seuilCharge && rpmBrut >= 1200) duree += dt;
+  if (duree >= 15.0f && !defautCharge) {
+    defautCharge = true;
+    alerteChargeActive = true;
+    p1Vbat = -1; p2Vbat = -1;
+  }
+}
+
+void gererAutonomie() {
+  static unsigned long dernier = 0, rouleDepuis = 0;
+  unsigned long m = millis();
+  if (vitesseGpsKmph < 20.0f) rouleDepuis = m;
+  if (m - dernier < 1000) return;
+  dernier = m;
+  if (!essenceValide) { autonomieKm = -1; return; }
+
+  // Consommation réelle : mesurée chaque fois que la jauge a perdu 20 %, hors plein
+  if (!modeDemo && m - rouleDepuis > 60000) {
+    if (consoRefPct < 0.0f || niveauEssence > consoRefPct + 8.0f || kilometrageTotal < consoRefKm) {
+      consoRefPct = niveauEssence;                 // premier relevé, ou plein détecté
+      consoRefKm = kilometrageTotal;
+      sauvegarderConso();
+    } else if (consoRefPct - niveauEssence >= 20.0f) {
+      double km = kilometrageTotal - consoRefKm;
+      float c = (km > 30.0) ? (float)((consoRefPct - niveauEssence) * reservoirL / km) : 0.0f;
+      if (c > 3.0f && c < 20.0f) consoMoy = consoMoy * 0.6f + c * 0.4f;
+      consoRefPct = niveauEssence;
+      consoRefKm = kilometrageTotal;
+      sauvegarderConso();
+    }
+  }
+
+  // 3 L gardés en réserve : la jauge est imprécise près du vide
+  float litres = niveauEssence * reservoirL / 100.0f - 3.0f;
+  float km = (litres > 0.0f) ? litres * 100.0f / consoMoy : 0.0f;
+  if (autonomieKm < 0 || fabsf(km - (autonomieKm + 5)) > 8.0f) autonomieKm = ((int)km / 10) * 10;   // au pas de 10 km, stable
+}
+
+// Hauteur du soleil (degrés) : jour de l'année, heure UTC, latitude, longitude
+float hauteurSoleil(int jourAnnee, float heureUtc, float lat, float lon) {
+  float g = 2.0f * PI / 365.0f * (jourAnnee - 1 + (heureUtc - 12.0f) / 24.0f);
+  float eq = 229.18f * (0.000075f + 0.001868f * cosf(g) - 0.032077f * sinf(g) - 0.014615f * cosf(2 * g) - 0.040849f * sinf(2 * g));
+  float dec = 0.006918f - 0.399912f * cosf(g) + 0.070257f * sinf(g) - 0.006758f * cosf(2 * g) + 0.000907f * sinf(2 * g)
+              - 0.002697f * cosf(3 * g) + 0.00148f * sinf(3 * g);
+  float angle = ((heureUtc * 60.0f + eq + 4.0f * lon) / 4.0f - 180.0f) * DEG2RAD_F;
+  float la = lat * DEG2RAD_F;
+  return asinf(constrain(sinf(la) * sinf(dec) + cosf(la) * cosf(dec) * cosf(angle), -1.0f, 1.0f)) / DEG2RAD_F;
+}
+
+void gererSoleil() {
+  static unsigned long dernier = 0;
+  static bool calcule = false;
+  if (modeDemo || !lumSoleil) { soleilCouche = false; calcule = false; return; }
+  if (calcule && millis() - dernier < 20000) return;
+  if (!(gps.date.isValid() && gps.time.isValid() && gps.date.year() >= 2024 && gps.time.age() < 5000)) return;   // on garde le dernier état connu
+  static const int cumul[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+  int mois = constrain((int)gps.date.month(), 1, 12);
+  int jour = cumul[mois - 1] + gps.date.day();
+  if (gps.date.year() % 4 == 0 && mois > 2) jour++;
+  float lat = 43.12f, lon = 5.93f;                 // Toulon, en attendant la position GPS
+  if (gps.location.isValid()) { lat = gps.location.lat(); lon = gps.location.lng(); }
+  float h = hauteurSoleil(jour, gps.time.hour() + gps.time.minute() / 60.0f, lat, lon);
+  soleilCouche = (h < -0.8f);
+  calcule = true;
+  dernier = millis();
+}
+
+// ==========================================
 // LOOP
 // ==========================================
 void loop() {
@@ -2768,63 +3571,62 @@ void loop() {
     gpsOk = false;
   }
 
-  if (gps.speed.isUpdated()) {
-    vitesseGpsKmph = gps.speed.kmph();
+  nouvelleVitesse = false;
+  if (gps.speed.isUpdated() && gps.speed.isValid()) {
+    float v = gps.speed.kmph();
+    vitesseGpsKmph = (v < 1.5f) ? 0.0f : v;        // bruit du GPS à l'arrêt
+    derniereVitesseMs = millis();
+    nouvelleVitesse = true;
   }
+  // Signal perdu (tunnel, antenne) : sans ça, la dernière vitesse restait figée et l'odomètre continuait de tourner
+  if (!modeDemo && millis() - derniereVitesseMs > 3000) vitesseGpsKmph = 0.0f;
 
   if (!modeDemo) synchroniserHorloge();
 
   if (!modeDemo) mettreAJourOdometre();
 
-  etatAlerteHuile    = (digitalRead(PIN_OIL) == LOW);
-  clignotantGauche   = (digitalRead(PIN_IND_L) == LOW);
-  clignotantDroit    = (digitalRead(PIN_IND_R) == LOW);
-  feuxActifs         = (digitalRead(PIN_LIGHTS) == LOW);
-  pleinsPharesActifs = (digitalRead(PIN_HIGH_BEAM) == LOW);
-  
-  int rawTemp = analogRead(PIN_TEMP);
-  float tempInstantane = (rawTemp / 4095.0f) * 120.0f; 
-  tempEau = (tempEau * 0.9f) + (tempInstantane * 0.1f);
+  etatAlerteHuile    = entreeActive(0);
+  clignotantGauche   = entreeActive(1);
+  clignotantDroit    = entreeActive(2);
+  feuxActifs         = entreeActive(3);
+  pleinsPharesActifs = entreeActive(4);
 
-  int rawFuel = analogRead(PIN_FUEL);
-  float fuelInstantane = (rawFuel / 4095.0f) * 100.0f;
-  niveauEssence = (niveauEssence * 0.9f) + (fuelInstantane * 0.1f);
-
-  float vLue = (analogReadMilliVolts(PIN_VBAT) / 1000.0f) * vbatFacteur;
-  vBatterie = (vBatterie < 1.0f) ? vLue : (vBatterie * 0.95f + vLue * 0.05f);
-
-  if (micros() - derniereInterruptionRPM > 1000000) {
-    rpmBrut = 0;
-  }
+  lireCapteurs();
+  calculerRpm();
 
   if (rpmBrut > 0) { dernierRpmVuMs = millis(); moteurCoupe = false; }
   else if (millis() - dernierRpmVuMs > 2000) moteurCoupe = true;
 
   if (!modeDemo) calculerRapportEngage();
 
-  sensors_event_t a, g, tempMpu;
-  if (mpuOk && mpu.getEvent(&a, &g, &tempMpu)) {
-    gLat = (a.acceleration.x - offsetX) / 9.80665f;
-    gLong = (a.acceleration.y - offsetY) / 9.80665f;
-  }
+  lireAccelerometre();
 
   if (modeDemo) simulerDemo();
+  if (modeDemo) { moteurCoupe = false; dernierRpmVuMs = millis(); tempValide = true; essenceValide = true; }   // en démo, le moteur est « allumé »
   if (!modeDemo) gererJournalTrajet();
+  gererMoteurFroid();
+  gererCharge();
+  gererAutonomie();
+  gererSoleil();
   gererPerformance();
   gererLuminosite();
 
   // Alerte surchauffe moteur : se déclenche au-dessus du seuil, se réarme 3 °C en dessous
-  if (!alerteTempActive && !alerteTempAcquittee && tempEau > seuilSurchauffe) {
+  static unsigned long chaudDepuis = 0;
+  if (!tempValide || tempEau <= seuilSurchauffe) chaudDepuis = millis();
+  if (!alerteTempActive && !alerteTempAcquittee && millis() - chaudDepuis > 2000) {     // 2 s de suite : pas d'alerte sur un parasite
     alerteTempActive = true;
     alerteRedessiner = true;
   }
-  if (tempEau < seuilSurchauffe - 3) {
+  if (!tempValide || tempEau < seuilSurchauffe - 3) {
     alerteTempAcquittee = false;
     if (alerteTempActive) {
       alerteTempActive = false;
       dernierePageAffichee = -1;          // redessine la page
     }
   }
+
+  gererAlerteHuile();
 
   static unsigned long tempsAppuiBtn = 0;
   static bool boutonEnCours = false;
@@ -2846,9 +3648,16 @@ void loop() {
         dessinerFondPage3();
       }
     } else if (dureeAppui > 40) {
-      if (alerteTempActive) {              // un appui acquitte l'alerte de surchauffe
+      if (alerteHuileActive) {             // un appui acquitte l'alerte d'huile
+        alerteHuileActive = false;
+        alerteHuileAcquittee = true;
+        dernierePageAffichee = -1;
+      } else if (alerteTempActive) {       // un appui acquitte l'alerte de surchauffe
         alerteTempActive = false;
         alerteTempAcquittee = true;
+        dernierePageAffichee = -1;
+      } else if (alerteChargeActive) {     // le message disparaît, le badge CHARGE reste
+        alerteChargeActive = false;
         dernierePageAffichee = -1;
       } else {
         pageActuelle++;
@@ -2889,7 +3698,9 @@ void loop() {
       case 3: actualiserPage4(); break;
       case 4: actualiserPage3(); break;
     }
-    if (alerteTempActive) afficherAlerteSurchauffe();     // par-dessus la page, redessiné après chaque mise à jour
+    if (alerteHuileActive) afficherAlerte("PRESSION D'HUILE");
+    else if (alerteTempActive) afficherAlerte("SURCHAUFFE MOTEUR");
+    else if (alerteChargeActive) afficherAlerte("DEFAUT DE CHARGE");     // par-dessus la page, redessiné après chaque mise à jour
     dernierRafraichissement = millis();
   }
 }
