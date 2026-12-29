@@ -128,6 +128,30 @@ Vue 3D interactive, fil par fil : `docs/cablage_boitier_esp32.html` (à téléch
 
 ---
 
+## 🖨️ Fichiers à imprimer en 3D
+
+Tous les fichiers sont dans le dossier [`3d file`](3d%20file).
+
+| Fichier | Rôle |
+| :--- | :--- |
+| `Front_Case_LAFVIN_4in.stl` | Face avant du boîtier écran (24 LEDs) |
+| `Back_Case_LAFVIN_4in.stl` | Face arrière du boîtier écran, encoche du câble en bas |
+| `Support_colonne_ecran_Mini.stl` | Support de l'écran sur la colonne de direction |
+| `Support_colonne_ecran_Mini.step` | Même support, modifiable dans un logiciel de CAO |
+
+### 🔩 Support de colonne
+![Support de l'écran sur la colonne](image/support_colonne_3d.png)
+
+Il réutilise l'embase d'un ancien compte-tours : plaque 60 x 60 mm, 20 mm entre les pattes, axe à 4 mm au-dessus de la plaque.
+
+- **Impression :** PETG, 6 parois, 100 % de remplissage, à plat, sans support (environ 78 g).
+- **Visserie :** 4 vis M3x25 et 4 écrous M3 à travers tout le boîtier, 1 vis M4 avec écrou-frein et rondelles pour l'inclinaison. Un des trous du haut du boîtier est à repasser à 3,3 mm.
+- **Fixation :** double-face VHB et 2 colliers Rilsan autour de la partie fixe de la colonne, plus un collier de retenue pour l'écran.
+
+> ⚠️ Solidité seulement calculée, pas testée : ne pas s'appuyer sur l'écran, le protéger du plein soleil, et faire contrôler le montage par une personne qualifiée avant de rouler.
+
+---
+
 ## 🔌 Tableaux des Assignations de Broches (Pinout)
 
 > ⚠️ **Notes importantes sur le câblage :**
