@@ -120,6 +120,10 @@ Kilométrage total, trip partiel (remise à zéro par appui long de 2 secondes s
 ### 📦 Intérieur du boîtier ESP32
 ![Boîtier ESP32 câblé](image/boitier_esp32_3d.png)
 
+### 🔗 Câble GX16 et boîtier écran
+![Les deux boîtiers reliés](image/cablage_complet_3d.png)
+![Boîtier écran vu de dos](image/cablage_ecran_3d.png)
+
 Vue 3D interactive, fil par fil : `docs/cablage_boitier_esp32.html` (à télécharger et ouvrir dans un navigateur).
 
 ---
