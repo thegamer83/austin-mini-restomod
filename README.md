@@ -141,6 +141,11 @@ Tous les fichiers sont dans le dossier [`3d file`](3d%20file).
 | `Support_colonne_ecran_Mini.stl` | Support de l'écran sur la colonne de direction |
 | `Support_colonne_ecran_Mini.step` | Même support, modifiable dans un logiciel de CAO |
 
+### 📦 Boîtier ESP32
+![Boîtier ESP32 : corps, vue de dessus, couvercle et boîtier fermé](image/boitier_esp32_pieces_3d.png)
+
+À faire tourner en 3D dans GitHub : [corps](3d%20file/apercu/Boitier_ESP32_Corps_apercu.stl) et [couvercle](3d%20file/apercu/Boitier_ESP32_Couvercle_apercu.stl). Ces versions allégées servent à l'aperçu ; pour imprimer, prendre les fichiers du dossier `3d file`.
+
 ### 🔩 Support de colonne
 ![Support de l'écran sur la colonne](image/support_colonne_3d.png)
 
