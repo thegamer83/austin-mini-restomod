@@ -171,23 +171,25 @@ Un seul câble 10 fils relie le boîtier ESP32 (embase GX16 femelle) au boîtier
 
 ![Connecteur GX16](image/schema_gx16_connecteur.png)
 
-| Broche GX16 (10 pins) | Destination / Rôle | Broche ESP32 / Bus | Couleur suggérée |
+| Broche GX16 (10 pins) | Destination / Rôle | Broche ESP32 / Bus | Couleur du câble |
 | :---: | :--- | :--- | :--- |
-| **Pin 1** | **+5 V** commun : VCC de l'écran **et** alimentation de la bande LED | **5 V du convertisseur** | Rouge (gros fil) |
-| **Pin 2** | GND (écran et LEDs) | **GND** | Noir (gros fil) |
+| **Pin 1** | **+5 V** commun : VCC de l'écran **et** alimentation de la bande LED | **5 V du convertisseur** | **Gros** rouge |
+| **Pin 2** | GND (écran et LEDs) | **GND** | **Gros** noir |
 | **Pin 3** | SPI MOSI (`TFT_MOSI`) | **GPIO 23** | Jaune |
 | **Pin 4** | SPI SCK (`TFT_SCLK`) | **GPIO 18** | Vert |
 | **Pin 5** | TFT Chip Select (`TFT_CS`) | **GPIO 15** | Bleu |
-| **Pin 6** | TFT Data/Command (`TFT_DC`) | **GPIO 4** | Violet |
+| **Pin 6** | TFT Data/Command (`TFT_DC`) | **GPIO 4** | Rouge **fin** |
 | **Pin 7** | TFT Reset (`TFT_RST`) | **GPIO 5** | Gris |
 | **Pin 8** | Rétroéclairage (`TFT_BL` / `PIN_BACKLIGHT`) | **GPIO 27** | Blanc |
 | **Pin 9** | Données Bandeau LEDs (`PIN_LED_DATA`) | **GPIO 13** (via 330 Ω en série côté ESP32) | Orange |
-| **Pin 10** | 2e GND (retour du courant des LEDs) | **GND** | Noir |
+| **Pin 10** | 2e GND (retour du courant des LEDs) | **GND** | Marron (+ tresse de blindage) |
 
 > ⚠️ **Notes sur ce câble :**
 > - L'écran est alimenté en **5 V** (régulateur embarqué du module) : vérifier que le module LAFVIN accepte bien le 5 V sur sa broche VCC avant le premier branchement. Les signaux restent en 3,3 V.
 > - Le 5 V vient **directement du convertisseur**, jamais du VIN de l'ESP32. Condensateur de 470 à 1000 µF entre 5 V et GND côté bandeau LED, au plus près de son entrée.
-> - Utiliser des fils plus gros (≥ 0,5 mm²) pour les broches 1, 2 et 10.
+> - Câble utilisé : 2 gros fils (rouge, noir), 8 fils fins et une tresse de blindage. Ne pas confondre le **gros rouge (5 V)** et le **rouge fin (DC/RS)**.
+> - Côté écran, relier ensemble les masses noire (2) et marron (10) : le gros noir porte ainsi l'essentiel du courant des LEDs.
+> - Tresse de blindage : soudée à la broche 10 côté ESP32 seulement, coupée et isolée côté écran.
 > - Tester la continuité de chaque broche entre les deux fiches avant de brancher l'écran.
 
 ### 💡 Sens du bandeau LED
