@@ -115,7 +115,7 @@ Kilométrage total, trip partiel (remise à zéro par appui long de 2 secondes s
 > ⚠️ **Sondes d'essence et d'eau :** débrancher le fil du compteur d'origine avant de relier l'ESP32.
 
 ### 🧩 Plaque à pastilles
-![Plaque des résistances](image/plaque_resistances.png)
+![Plaque des résistances](image/plaque_pastilles_valeurs.png)
 
 ### 📦 Intérieur du boîtier ESP32
 ![Boîtier ESP32 câblé](image/boitier_esp32_3d.png)
